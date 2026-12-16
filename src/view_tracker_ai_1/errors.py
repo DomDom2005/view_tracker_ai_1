@@ -28,6 +28,10 @@ class CommentError(AppError):
     """Nie udało się uzyskać komentarza AI (błąd modelu, pusta odpowiedź, brak konfiguracji)."""
 
 
+class AIError(AppError):
+    """Nie udało się uzyskać podsumowania AI (błąd DeepSeek, pusta odpowiedź, brak danych)."""
+
+
 class EventError(AppError):
     """Nie udało się pobrać albo sparsować zdarzeń ofert (SPEC-2.0 FR-15)."""
 

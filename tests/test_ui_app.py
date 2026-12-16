@@ -15,7 +15,7 @@ from view_tracker_ai_1.models import Offer, Snapshot
 from view_tracker_ai_1.ui import state
 
 APP_PATH = Path(__file__).resolve().parents[1] / "src" / "view_tracker_ai_1" / "ui" / "app.py"
-NOW = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+NOW = datetime.now(UTC).replace(microsecond=0)
 
 ENVIRONMENT = (
     "ALLEGRO_ENV",
@@ -26,6 +26,9 @@ ENVIRONMENT = (
     "LOG_LEVEL",
     "TOKEN_STORE_PATH",
     "ALLOW_PROD_WRITES",
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_MODEL",
+    "DEEPSEEK_BASE_URL",
 )
 
 
@@ -462,3 +465,52 @@ def test_offer_page_disables_event_sync_on_demo(isolated_environment: Path) -> N
     assert not at.exception
     sync = [button for button in at.button if button.label == "Pobierz zdarzenia"][0]
     assert sync.disabled is True
+
+
+# --- Podsumowanie AI --------------------------------------------------------
+def test_ai_page_warns_without_deepseek_key(isolated_environment: Path) -> None:
+    seed(isolated_environment)
+
+    at = run_page(
+        "from view_tracker_ai_1.ui.pages import ai\n"
+        "ai.render()\n"
+    )
+
+    assert not at.exception
+    assert [title.value for title in at.title] == ["Podsumowanie AI"]
+    assert any("DEEPSEEK_API_KEY" in warning.value for warning in at.warning)
+    button = [button for button in at.button if "Wygeneruj" in button.label][0]
+    assert button.disabled is True
+
+
+def test_ai_page_renders_summary_from_model(
+    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed(isolated_environment)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    from view_tracker_ai_1 import ai_summary
+
+    calls: list[str] = []
+    fake_summary = "## Dobrze radzące sobie oferty\n- Suszarka"
+
+    def fake_summarize(conn, config, *, range_key="30d", now, client=None):  # noqa: ANN001
+        calls.append(range_key)
+        return ai_summary.AnalysisResult(
+            summary=fake_summary,
+            model="deepseek-chat",
+            digests=(),
+            created_at=NOW,
+        )
+
+    monkeypatch.setattr(ai_summary, "summarize_offers", fake_summarize)
+
+    at = run_page(
+        "from view_tracker_ai_1.ui.pages import ai\n"
+        "ai.render()\n"
+    )
+    button = [button for button in at.button if "Wygeneruj" in button.label][0]
+    button.click().run()
+
+    assert not at.exception
+    assert calls == ["30d"]
+    assert any("Dobrze radzące sobie oferty" in markdown.value for markdown in at.markdown)

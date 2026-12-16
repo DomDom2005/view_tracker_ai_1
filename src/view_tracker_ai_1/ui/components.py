@@ -130,10 +130,8 @@ def _freshness_block(config: Config) -> None:
     st.caption(f"{fresh.offers} ofert · {fresh.snapshots} snapshotów")
 
 
-def range_and_metric_controls(
-    current: UiState, *, allow_both: bool = True
-) -> tuple[str, str]:
-    """Wspólne przełączniki zakresu i metryki; zmiana od razu trafia do URL."""
+def range_control(current: UiState) -> str:
+    """Przełącznik zakresu bez metryki (dla widoków analizujących obie metryki)."""
     from view_tracker_ai_1.ui import state as state_module
 
     chosen_range = st.radio(
@@ -147,6 +145,16 @@ def range_and_metric_controls(
     if chosen_range != current.range_key:
         state_module.update(replace(current, range_key=chosen_range))
         st.rerun()
+    return chosen_range
+
+
+def range_and_metric_controls(
+    current: UiState, *, allow_both: bool = True
+) -> tuple[str, str]:
+    """Wspólne przełączniki zakresu i metryki; zmiana od razu trafia do URL."""
+    from view_tracker_ai_1.ui import state as state_module
+
+    chosen_range = range_control(current)
 
     metric_options = METRIC_CHOICES if allow_both else METRIC_CHOICES[:2]
     chosen_metric = st.radio(

@@ -42,6 +42,8 @@ _FALSY = frozenset({"", "0", "false", "no", "off"})
 
 DEFAULT_ENV = "sandbox"
 DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 
 
 def default_token_store_path() -> Path:
@@ -150,6 +152,9 @@ class Config:
     db_path: Path | None = None
     allow_prod_writes: bool = False
     log_level: str = DEFAULT_LOG_LEVEL
+    deepseek_api_key: str | None = None
+    deepseek_model: str = DEFAULT_DEEPSEEK_MODEL
+    deepseek_base_url: str = DEFAULT_DEEPSEEK_BASE_URL
 
     # --- pochodne -----------------------------------------------------------
     @property
@@ -169,6 +174,15 @@ class Config:
         return self.db_path if self.db_path is not None else default_db_path(self.env)
 
     # --- wymagania uruchamiane dopiero tam, gdzie są potrzebne --------------
+    def require_deepseek_api_key(self) -> str:
+        """Zwróć klucz API DeepSeek albo rzuć `ConfigError` z podpowiedzią."""
+        if not self.deepseek_api_key:
+            raise ConfigError(
+                "Brak DEEPSEEK_API_KEY. Uzupełnij `.env` (wzór w `.env.example`), "
+                "a w Streamlit Community Cloud wpisz go w Settings → Secrets, i ponów."
+            )
+        return self.deepseek_api_key
+
     def require_allegro_credentials(self) -> tuple[str, str]:
         """Zwróć `(client_id, client_secret)` albo rzuć `ConfigError` z podpowiedzią."""
         if not self.client_id or not self.client_secret:
@@ -237,6 +251,10 @@ class Config:
             db_path=Path(db_path_value).expanduser() if db_path_value is not None else None,
             allow_prod_writes=_as_bool(source.get("ALLOW_PROD_WRITES"), name="ALLOW_PROD_WRITES"),
             log_level=log_level,
+            deepseek_api_key=_clean(source.get("DEEPSEEK_API_KEY")),
+            deepseek_model=_clean(source.get("DEEPSEEK_MODEL")) or DEFAULT_DEEPSEEK_MODEL,
+            deepseek_base_url=_clean(source.get("DEEPSEEK_BASE_URL"))
+            or DEFAULT_DEEPSEEK_BASE_URL,
         )
 
 
@@ -253,6 +271,7 @@ REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1\2***",
     ),
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"), "***JWT***"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "***"),
 )
 
 

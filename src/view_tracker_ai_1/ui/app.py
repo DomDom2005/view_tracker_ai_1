@@ -9,7 +9,7 @@ import streamlit as st
 
 from view_tracker_ai_1.errors import ConfigError
 from view_tracker_ai_1.ui import components, state, theme
-from view_tracker_ai_1.ui.pages import comparison, data, offer, overview, settings
+from view_tracker_ai_1.ui.pages import ai, comparison, data, offer, overview, settings
 
 st.set_page_config(
     page_title="view_tracker_ai_1",
@@ -25,6 +25,7 @@ def build_pages() -> list[st.Page]:
         st.Page(overview.render, title="Przegląd", icon="📊", url_path="przeglad", default=True),
         st.Page(offer.render, title="Oferta", icon="📈", url_path="oferta"),
         st.Page(comparison.render, title="Porównanie", icon="⚖️", url_path="porownanie"),
+        st.Page(ai.render, title="Podsumowanie AI", icon="🧠", url_path="ai"),
         st.Page(data.render, title="Dane", icon="🔄", url_path="dane"),
         st.Page(settings.render, title="Ustawienia", icon="⚙️", url_path="ustawienia"),
     ]

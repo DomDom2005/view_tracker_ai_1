@@ -61,6 +61,16 @@ błąd bazy → banner, reszta strony nie wywraca się.
 **Stany:** mniej niż 2 oferty → komunikat; brak danych z poprzedniego okresu → brak delty;
 `range=custom` → porównanie okresów niedostępne (komunikat).
 
+### Podsumowanie AI (`/ai`)
+
+- Zakres (wspólny przełącznik; analizowane są obie metryki: wyświetlenia i obserwujący).
+- Przycisk „Wygeneruj podsumowanie AI” — wysyła zagregowane statystyki ofert do DeepSeek.
+- Wynik w Markdown: dobrze radzące sobie oferty, słabo radzące sobie oferty, oferty do
+  rozważenia usunięcia, prognoza wyświetleń na 7 dni; pod spodem rozwijana tabela danych wejściowych.
+- Brak `DEEPSEEK_API_KEY` → ostrzeżenie i wyłączony przycisk; błąd API → `st.error` bez wywrotki.
+- Wynik jest w `session_state` i unieważnia się po zmianie bazy, zakresu albo danych
+  (`data_version`); demo ma plakietkę danych syntetycznych.
+
 ### Dane (`/dane`)
 
 - Logowanie Allegro (device flow): kod, link, **automatyczne sprawdzanie zatwierdzenia co 5 s**
@@ -71,7 +81,7 @@ błąd bazy → banner, reszta strony nie wywraca się.
   (przebiegi, zapisane snapshoty, ostatni start, następny, ostatni błąd).
 - Tabela ostatnich przebiegów (`collect_runs`).
 
-**Stany:** PROD → wszystko zablokowane poza odczytem; **demo → zbieranie zablokowane**
+**Stany:** **demo → zbieranie zablokowane**
 (komunikat o niemieszaniu źródeł, plakietka syntetycznych); brak tokena → przycisk logowania;
 tryb ciągły wyłączony po restarcie procesu.
 

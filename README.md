@@ -26,10 +26,13 @@ a potem liczy z nich przyrosty, trend, pokrycie i anomalie (spadki licznika).
 
 Efekt dla użytkownika: wybierasz ofertę i zakres, a aplikacja pokazuje wykres, liczby, ranking
 ofert, porównanie okresów, zdarzenia oferty i adnotacje — bez terminala i bez plików pośrednich.
+Dodatkowo strona **Podsumowanie AI** wysyła zagregowane statystyki ofert do API DeepSeek i zwraca
+rekomendacje: które oferty radzą sobie dobrze, które słabo, które warto rozważyć do usunięcia
+oraz prognozę wyświetleń na najbliższe 7 dni.
 
 ## 2. Interfejs
 
-Aplikacja ma pięć widoków (szczegóły w [`docs/ui-flows.md`](docs/ui-flows.md)):
+Aplikacja ma sześć widoków (szczegóły w [`docs/ui-flows.md`](docs/ui-flows.md)):
 
 - **Przegląd** — osiem kafli „ogółem” (poziom, przyrost z porównaniem okresów, mediana,
   obserwujący, spadki), banner alertów i ranking ofert z linkami.
@@ -37,8 +40,20 @@ Aplikacja ma pięć widoków (szczegóły w [`docs/ui-flows.md`](docs/ui-flows.m
   (wielokrotny wybór jest tylko na Porównaniu), wykres Plotly (poziom + dzienne przyrosty,
   anomalie, znaczniki zdarzeń), karta podsumowania, „co nowego”, adnotacje i alerty.
 - **Porównanie** — indeks 100 dla 2–5 ofert, tabela i porównanie okresów.
+- **Podsumowanie AI** — przycisk „Wygeneruj podsumowanie AI”: DeepSeek ocenia oferty (dobrze/słabo,
+  do rozważenia usunięcia) i prognozuje wyświetlenia na 7 dni; wymaga `DEEPSEEK_API_KEY`.
 - **Dane** — logowanie device flow, „Odśwież teraz”, przebiegi i tryb ciągły.
 - **Ustawienia** — ścieżki, wersje, generowanie danych demo.
+
+**Podsumowanie AI (DeepSeek).** Strona jest w menu pod 🧠. Model dostaje wyłącznie zagregowane
+liczby (poziomy, przyrosty, trendy, pokrycie, status, ID i nazwę oferty) — bez tokenów Allegro
+i bez surowych snapshotów. Klucz API: `DEEPSEEK_API_KEY` w `.env` (lokalnie) albo w
+*Settings → Secrets* na Streamlit Community Cloud (wzór w `.streamlit/secrets.example.toml`);
+opcjonalnie `DEEPSEEK_MODEL` (domyślnie `deepseek-chat`) i `DEEPSEEK_BASE_URL`. Bez klucza strona
+działa, ale przycisk jest wyłączony i pokazuje podpowiedź. Wynik jest trzymany w sesji do zmiany
+bazy, zakresu albo danych (po nowym zebraniu trzeba wygenerować ponownie). To **AI asystent**
+nie zmienia ofert — „do rozważenia usunięcia” to tylko rekomendacja. Prognoza to szacunek na
+podstawie trendu, a przy danych syntetycznych (demo) jest wyraźnie oznaczona.
 
 Zrzuty ekranu są celowo pominięte — dokumentacja opisuje interfejs tekstowo.
 
@@ -78,12 +93,15 @@ Skopiuj `.env.example` do `.env` (poza repo — plik jest w `.gitignore`) i uzup
 | `DB_PATH` | baza SQLite | nie (dom. `data/sandbox.db`) |
 | `ALLOW_PROD_WRITES` | zapisy do API na produkcji | nie (dom. zablokowane) |
 | `LOG_LEVEL` | `DEBUG`/`INFO`/`WARNING`/`ERROR` | nie (dom. `INFO`) |
+| `DEEPSEEK_API_KEY` | klucz API DeepSeek do podsumowania AI | nie (strona AI działa bez, przycisk wyłączony) |
+| `DEEPSEEK_MODEL` | model DeepSeek | nie (dom. `deepseek-chat`) |
+| `DEEPSEEK_BASE_URL` | bazowy URL API DeepSeek | nie (dom. `https://api.deepseek.com`) |
 
 Bez `.env` aplikacja **uruchomi się** (tryb demo i podgląd bazy), ale logowanie do API
 i zbieranie danych nie będą działać.
 
 **Wdrożenie na Streamlit Community Cloud.** Cloud nie dostaje `.env` (jest w `.gitignore`),
-więc klucze wpisz w *Settings → Secrets* panelu (format TOML; wzór: `.streamlit/secrets.toml`).
+więc klucze wpisz w *Settings → Secrets* panelu (format TOML; wzór: `.streamlit/secrets.example.toml`).
 Aplikacja sięga po `st.secrets` jako uzupełnienie: zmienne środowiskowe i `.env` mają
 pierwszeństwo, sekrety wypełniają braki — dlatego logowanie działa i lokalnie, i na Cloud.
 Main file path w ustawieniach deployu: `streamlit_app.py`.
@@ -191,6 +209,12 @@ Wycofane w 2.0: moduł AI (`ai_comment.py`), CLI (`cli.py`), wykresy PNG i rapor
 ## 11. Bezpieczeństwo
 
 - Sekrety wyłącznie w `.env` poza repo; w repo jest tylko `.env.example` bez wartości.
+  Na Streamlit Community Cloud odpowiednikiem jest panel *Settings → Secrets* (format TOML,
+  wzór: `.streamlit/secrets.example.toml`, plik `.streamlit/secrets.toml` ignorowany przez git); environment i `.env` mają
+  pierwszeństwo, sekrety z `st.secrets` uzupełniają braki — dotyczy to także `DEEPSEEK_API_KEY`.
+- Klucz DeepSeek jest wysyłany wyłącznie do `DEEPSEEK_BASE_URL` (domyślnie api.deepseek.com);
+  aplikacja nie loguje go, a `redact()` maskuje wzorzec `sk-…`. Do modelu trafiają tylko
+  zagregowane liczby ofert (plus ich nazwy i ID) — nigdy tokeny Allegro ani dane kupujących.
 - Tokeny: `~/.config/view_tracker_ai_1/tokens.json`, katalog `700`, plik `600`, zapis atomowy.
 - Aplikacja nie pokazuje tokenów, nie zapisuje ich w URL ani w stanie sesji; logi przechodzą
   przez filtr maskujący `Authorization`, JWT, `client_secret` i klucze API.

@@ -299,3 +299,45 @@ def test_secrets_status_reports_unavailable_secrets(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(config_module, "_secrets_file_values", lambda: {})
 
     assert "niedostępne" in config_module.secrets_status()
+
+
+# --- DeepSeek ---------------------------------------------------------------
+def test_deepseek_defaults_and_env() -> None:
+    defaults = build()
+    assert defaults.deepseek_api_key is None
+    assert defaults.deepseek_model == config_module.DEFAULT_DEEPSEEK_MODEL
+    assert defaults.deepseek_base_url == config_module.DEFAULT_DEEPSEEK_BASE_URL
+
+    configured = build(
+        DEEPSEEK_API_KEY="sk-test",
+        DEEPSEEK_MODEL="deepseek-reasoner",
+        DEEPSEEK_BASE_URL="https://proxy.example/v1",
+    )
+    assert configured.deepseek_api_key == "sk-test"
+    assert configured.deepseek_model == "deepseek-reasoner"
+    assert configured.deepseek_base_url == "https://proxy.example/v1"
+
+
+def test_deepseek_key_required_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ConfigError, match="DEEPSEEK_API_KEY"):
+        build().require_deepseek_api_key()
+
+    assert build(DEEPSEEK_API_KEY="sk-test").require_deepseek_api_key() == "sk-test"
+
+
+def test_deepseek_key_is_read_from_streamlit_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        config_module, "_streamlit_secrets", lambda: {"DEEPSEEK_API_KEY": "sk-z-panelu"}
+    )
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    assert Config.from_env(load_env_file=False).deepseek_api_key == "sk-z-panelu"
+
+
+def test_redact_masks_sk_keys() -> None:
+    key = "sk-0123456789abcdef0123456789abcdef"
+    cleaned = redact(f"Authorization: Bearer {key}")
+    assert key not in cleaned
+    assert "***" in cleaned

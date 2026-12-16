@@ -478,3 +478,35 @@ Zakres funkcji z §19 i schemat bazy (v2) się nie zmieniają — migracja nie j
   do wygaśnięcia kodu, a wynik logowania trafia do `_flash_message`. README §4–§5 opisują,
   co zrobić, gdy proces nie może pisać poza katalogiem projektu.
 - **Historia:** tag `v2.2.0`; `main` i `release/2.0` wskazują ten sam commit.
+
+## 22. Podsumowanie AI ofert (DeepSeek, po 2.2.0)
+
+Strona **Podsumowanie AI** (`/ai`) wysyła zagregowane statystyki ofert do API DeepSeek
+(`POST {DEEPSEEK_BASE_URL}/chat/completions`, domyślnie `https://api.deepseek.com`,
+model `deepseek-chat`) i zwraca podsumowanie w Markdown z czterema sekcjami:
+
+1. **Dobrze radzące sobie oferty** — ranking na tle pozostałych (poziom, przyrost, trend,
+   porównanie z poprzednim okresem, pokrycie).
+2. **Słabo radzące sobie oferty** — analogicznie.
+3. **Oferty do rozważenia usunięcia** — rekomendacja (status inny niż ACTIVE, słaby trend,
+   niski przyrost); to nie jest automatyczne usunięcie oferty.
+4. **Prognoza wyświetleń na najbliższe 7 dni** — szacunek na podstawie `slope_per_day`
+   i przyrostów, z zaznaczoną niepewnością (krótka historia, małe pokrycie, spadki,
+   dane syntetyczne).
+
+- **Dane wejściowe:** wyłącznie zagregowane liczby z bazy (poziomy, przyrosty, zmiana %,
+  nachylenie trendu, etykieta trendu, pokrycie, liczba punktów/spadków, status oferty,
+  source) + ID i nazwa oferty. Czasy UTC. Nigdy: tokeny Allegro, sekrety, surowe snapshoty
+  poza agregatami, dane kupujących.
+- **Konfiguracja:** `DEEPSEEK_API_KEY` (wymagany do wywołania; `.env` lokalnie albo
+  *Settings → Secrets* na Cloud — nazwy 1:1 z sekretami Streamlita), `DEEPSEEK_MODEL`
+  (dom. `deepseek-chat`), `DEEPSEEK_BASE_URL` (dom. `https://api.deepseek.com`).
+  Bez klucza strona działa, pokazuje ostrzeżenie i wyłączony przycisk.
+- **Błędy:** `AIError` — 401/402/429, błąd sieci, niepoprawna/pusta odpowiedź; komunikat
+  w `st.error`, bez wywrotki strony. Klucz `sk-…` jest maskowany przez `redact()`.
+- **Wynik:** trzymany w `session_state` pod kluczem `(baza, zakres, data_version)`;
+  zmiana bazy/zakresu/danych unieważnia podsumowanie. Tabela danych wejściowych jest
+  dostępna w rozwijanym panelu.
+- **Testy offline:** `tests/test_deepseek.py` (mock `responses`), `tests/test_ai_summary.py`
+  (dane/agregaty/prompt/klient wstrzyknięty), wpis w `tests/test_ui_app.py` (brak klucza,
+  render wyniku).
