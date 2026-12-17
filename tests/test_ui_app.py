@@ -156,10 +156,7 @@ def test_database_selector_offers_sandbox_and_demo() -> None:
 
 # --- strony -----------------------------------------------------------------
 def test_offer_page_without_data_shows_guidance() -> None:
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import offer\noffer.render()\n")
 
     assert not at.exception
     assert [title.value for title in at.title] == ["Oferta"]
@@ -172,8 +169,7 @@ def test_offer_page_with_data_renders_chart_and_summary(
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         detail_offer="1",
     )
 
@@ -193,14 +189,11 @@ def test_offer_page_with_data_renders_chart_and_summary(
 
 
 @pytest.mark.parametrize("range_key", ["24h", "7d", "30d", "90d", "all"])
-def test_offer_page_renders_every_preset(
-    isolated_environment: Path, range_key: str
-) -> None:
+def test_offer_page_renders_every_preset(isolated_environment: Path, range_key: str) -> None:
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         range=range_key,
     )
 
@@ -212,8 +205,7 @@ def test_offer_page_renders_custom_range(isolated_environment: Path) -> None:
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         range="custom",
         date_from="2026-10-01",
         date_to="2026-11-02",
@@ -248,8 +240,7 @@ def test_comparison_page_renders_two_offers(
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import comparison\n"
-        "comparison.render()\n",
+        "from view_tracker_ai_1.ui.pages import comparison\ncomparison.render()\n",
         offer=("1", "2"),
     )
 
@@ -260,10 +251,7 @@ def test_comparison_page_renders_two_offers(
 
 
 def test_settings_page_shows_versions_and_paths() -> None:
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import settings\n"
-        "settings.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import settings\nsettings.render()\n")
 
     assert not at.exception
     assert [title.value for title in at.title] == ["Ustawienia"]
@@ -274,10 +262,7 @@ def test_settings_page_shows_versions_and_paths() -> None:
 
 
 def test_data_page_renders_collector_controls() -> None:
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import data\ndata.render()\n")
 
     assert not at.exception
     labels = [metric.label for metric in at.metric]
@@ -286,9 +271,7 @@ def test_data_page_renders_collector_controls() -> None:
     buttons = [button.label for button in at.button]
     assert "Odśwież teraz" in buttons
     assert "Rozpocznij logowanie" in buttons
-    assert [toggle.label for toggle in at.toggle] == [
-        "Zbieraj cyklicznie, gdy aplikacja działa"
-    ]
+    assert [toggle.label for toggle in at.toggle] == ["Zbieraj cyklicznie, gdy aplikacja działa"]
     assert at.number_input
     assert at.number_input[0].value >= 300
 
@@ -315,10 +298,7 @@ def test_login_section_starts_device_flow(
 
     monkeypatch.setattr(services, "begin_login", fake_begin)
     monkeypatch.setattr(services, "complete_login", lambda auth, authorization: None)
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import data\ndata.render()\n")
     [button for button in at.button if button.label == "Rozpocznij logowanie"][0].click()
     at.run()
     at.run()
@@ -352,10 +332,7 @@ def test_login_error_is_shown_instead_of_waiting(
             AuthError("Nie mogę zapisać tokenów w katalogu tokenów")
         ),
     )
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import data\ndata.render()\n")
     [button for button in at.button if button.label == "Rozpocznij logowanie"][0].click()
     at.run()
 
@@ -379,10 +356,7 @@ def test_refresh_button_reports_result(
 
     monkeypatch.setattr(services, "refresh_once", fake_refresh)
 
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import data\ndata.render()\n")
     [button for button in at.button if button.label == "Odśwież teraz"][0].click().run()
 
     assert not at.exception
@@ -391,8 +365,7 @@ def test_refresh_button_reports_result(
 
 def test_data_page_marks_demo_database_as_read_only() -> None:
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n",
+        "from view_tracker_ai_1.ui.pages import data\ndata.render()\n",
         db="demo",
     )
 
@@ -401,10 +374,7 @@ def test_data_page_marks_demo_database_as_read_only() -> None:
 
 
 def test_comparison_page_needs_two_offers() -> None:
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import comparison\n"
-        "comparison.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import comparison\ncomparison.render()\n")
 
     assert not at.exception
     assert any("co najmniej 2 oferty" in info.value for info in at.info)
@@ -415,8 +385,7 @@ def test_offer_page_search_filters_the_list(isolated_environment: Path) -> None:
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         offer_query="lok",
     )
 
@@ -431,8 +400,7 @@ def test_offer_page_both_metrics_renders_single_chart(
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         metric="both",
     )
 
@@ -445,8 +413,7 @@ def test_data_page_blocks_collection_on_demo(isolated_environment: Path) -> None
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import data\n"
-        "data.render()\n",
+        "from view_tracker_ai_1.ui.pages import data\ndata.render()\n",
         db="demo",
     )
 
@@ -462,8 +429,7 @@ def test_offer_page_disables_event_sync_on_demo(isolated_environment: Path) -> N
     seed(isolated_environment)
 
     at = run_page(
-        "from view_tracker_ai_1.ui.pages import offer\n"
-        "offer.render()\n",
+        "from view_tracker_ai_1.ui.pages import offer\noffer.render()\n",
         db="demo",
     )
 
@@ -476,10 +442,7 @@ def test_offer_page_disables_event_sync_on_demo(isolated_environment: Path) -> N
 def test_ai_page_warns_without_deepseek_key(isolated_environment: Path) -> None:
     seed(isolated_environment)
 
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import ai\n"
-        "ai.render()\n"
-    )
+    at = run_page("from view_tracker_ai_1.ui.pages import ai\nai.render()\n")
 
     assert not at.exception
     assert [title.value for title in at.title] == ["Podsumowanie AI"]
@@ -496,22 +459,42 @@ def mock_model(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
     calls: list[list[str]] = []
 
-    def complete(self, messages):
+    def complete(self, messages, *, on_delta=None, json_mode=True):
+        assert on_delta is not None
+        if not json_mode:
+            data = json.loads(messages[1]["content"])
+            assert data["question"]
+            assert "name" not in data["offers"][0]
+            on_delta("Testowa ")
+            on_delta("odpowiedź.")
+            return Completion("Testowa odpowiedź.")
         ids = [row["offer_id"] for row in json.loads(messages[1]["content"].splitlines()[-1])]
         calls.append(ids)
-        return Completion(json.dumps({
-            "overview": f"Testowy raport {len(calls)}",
-            "offers": [{"offer_id": offer_id, "category": "strong", "confidence": "high",
-                        "reason": "Uzasadnienie", "forecast_note": "Ocena prognozy"}
-                       for offer_id in ids],
-        }), prompt_tokens=300, completion_tokens=100)
+        content = json.dumps(
+            {
+                "overview": f"Testowy raport {len(calls)}",
+                "offers": [
+                    {
+                        "offer_id": offer_id,
+                        "category": "strong",
+                        "confidence": "high",
+                        "reason": "Uzasadnienie",
+                        "forecast_note": "Ocena prognozy",
+                    }
+                    for offer_id in ids
+                ],
+            }
+        )
+        on_delta(content)
+        return Completion(content, prompt_tokens=300, completion_tokens=100)
 
     monkeypatch.setattr(DeepSeekClient, "complete", complete)
     return calls
 
 
 def test_catalog_report_persists_and_can_be_regenerated_and_compared(
-    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
+    isolated_environment: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed(isolated_environment)
     calls = mock_model(monkeypatch)
@@ -538,33 +521,39 @@ def test_catalog_report_persists_and_can_be_regenerated_and_compared(
 
 
 def test_single_offer_explanation_and_local_forecast_on_chart(
-    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
+    isolated_environment: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed(isolated_environment)
     conn = storage.connect(isolated_environment)
-    storage.save_collection(conn, offers=[], snapshots=[
-        Snapshot("1", NOW - timedelta(days=i), 54 - i, 3) for i in range(1, 8)
-    ])
+    storage.save_collection(
+        conn,
+        offers=[],
+        snapshots=[Snapshot("1", NOW - timedelta(days=i), 54 - i, 3) for i in range(1, 8)],
+    )
     conn.close()
     calls = mock_model(monkeypatch)
     at = run_page(OFFER_PAGE, detail_offer="1")
     next(b for b in at.button if b.label == "Wyjaśnij tę ofertę (AI)").click().run()
     assert not at.exception and calls == [["1"]]
     figure = json.loads(at.get("plotly_chart")[0].proto.spec)
-    assert any(trace.get("line", {}).get("dash") == "dash"
-               and trace["name"] == "Prognoza poziomu za 7 dni" for trace in figure["data"])
+    assert any(
+        trace.get("line", {}).get("dash") == "dash" and trace["name"] == "Prognoza poziomu za 7 dni"
+        for trace in figure["data"]
+    )
     assert any(metric.label == "Szacowany poziom licznika za 7 dni" for metric in at.metric)
 
 
 def test_failed_regeneration_keeps_old_report(
-    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
+    isolated_environment: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed(isolated_environment)
     mock_model(monkeypatch)
     at = run_page(AI_PAGE)
     next(b for b in at.button if b.label == "Wygeneruj podsumowanie AI").click().run()
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise AIError("Testowy błąd API")
 
     monkeypatch.setattr(DeepSeekClient, "complete", fail)
@@ -572,3 +561,46 @@ def test_failed_regeneration_keeps_old_report(
     assert not at.exception
     assert any("Testowy błąd API" in error.value for error in at.error)
     assert any(text.value == "Testowy raport 1" for text in at.text)
+
+
+def test_model_selection_privacy_and_followup_in_report(
+    isolated_environment: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed(isolated_environment)
+    mock_model(monkeypatch)
+    at = run_page(AI_PAGE)
+    assert next(t for t in at.toggle if t.label == "Nie wysyłaj nazw ofert").value is True
+    next(s for s in at.selectbox if s.label == "Model DeepSeek").select("deepseek-reasoner").run()
+    next(b for b in at.button if b.label == "Wygeneruj podsumowanie AI").click().run()
+    assert not at.exception
+    assert any(
+        "deepseek-reasoner" in option
+        for selector in at.selectbox
+        if selector.label.startswith("Historia raportów")
+        for option in selector.options
+    )
+    assert any("bez wysyłania nazw" in item.value for item in at.caption)
+    next(i for i in at.text_input if i.label == "Pytanie o raport").set_value("Dlaczego?")
+    next(b for b in at.button if b.label == "Zapytaj").click().run()
+    assert not at.exception
+    assert any(item.value == "Testowa odpowiedź." for item in at.text)
+    next(b for b in at.button if b.label == "Wyczyść rozmowę").click().run()
+    assert not any(item.value == "Testowa odpowiedź." for item in at.text)
+
+
+def test_manual_forecast_without_api_key_is_visible_as_pending(isolated_environment: Path) -> None:
+    seed(isolated_environment)
+    with storage.connect(isolated_environment) as conn:
+        storage.save_collection(
+            conn,
+            offers=[],
+            snapshots=[Snapshot("1", NOW - timedelta(days=i), 54 - i, 3) for i in range(1, 8)],
+        )
+    conn.close()
+    at = run_page(OFFER_PAGE, detail_offer="1")
+    next(b for b in at.button if b.label == "Zapisz prognozę do weryfikacji").click().run()
+    assert not at.exception and any("Prognoza zapisana" in item.value for item in at.success)
+    next(widget for widget in at.checkbox if widget.label == "Pokaż ocenę prognoz").check().run()
+    assert not at.exception
+    assert any("Oczekujące: 1" in caption.value for caption in at.caption)

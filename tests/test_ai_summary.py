@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import responses
 
-from view_tracker_ai_1 import ai_summary, storage
+from view_tracker_ai_1 import ai_summary, forecast_evaluation, storage
 from view_tracker_ai_1.config import Config
 from view_tracker_ai_1.deepseek import Completion
 from view_tracker_ai_1.errors import AIError, ConfigError
@@ -58,11 +59,18 @@ class FakeClient:
         self.prompt = ""
         self.calls = 0
 
-    def complete(self, messages: Sequence[Mapping[str, str]]) -> Completion:
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, str]],
+        *,
+        on_delta: Callable[[str], None] | None = None,
+        json_mode: bool = True,
+    ) -> Completion:
         self.calls += 1
+        assert json_mode
         self.prompt = messages[1]["content"]
         self.offers = json.loads(self.prompt.splitlines()[-1])
-        return Completion(
+        result = Completion(
             self.raw
             if self.raw is not None
             else json.dumps(
@@ -83,6 +91,10 @@ class FakeClient:
             prompt_tokens=400,
             completion_tokens=100,
         )
+        if on_delta is not None:
+            on_delta(result.content[:10])
+            on_delta(result.content[10:])
+        return result
 
 
 def test_aggregates_both_metrics_and_forecasts_only_active_offers(conn) -> None:
@@ -228,6 +240,7 @@ def test_invalid_json_never_enters_history(conn, raw: str) -> None:
             conn, Config(), now=NOW, offer_id="1", client=FakeClient(raw=raw)
         )
     assert not storage.list_ai_summaries(conn, offer_id="1", range_key="30d")
+    assert forecast_evaluation.evaluate(conn, now=NOW).total_count == 0
 
 
 def test_insufficient_data_is_not_treated_as_zero_gain(conn) -> None:
@@ -259,3 +272,158 @@ def test_missing_key_and_prompt_size_guard(conn, monkeypatch: pytest.MonkeyPatch
     with pytest.raises(AIError, match="limit"):
         ai_summary.summarize_offers(conn, Config(), now=NOW, client=client)
     assert client.calls == 0
+
+
+def test_anonymous_streamed_report_saves_names_only_locally_and_registers_forecast(conn) -> None:
+    seed(conn)
+    storage.add_annotation(conn, offer_id="1", occurred_at=NOW, label="Wzmianka: Oferta 1")
+    storage.insert_events(
+        conn,
+        [
+            OfferEvent("1", NOW, "Dodatkowa informacja Oferta 1"),
+            OfferEvent("1", NOW, "OFFER_PRICE_CHANGED"),
+        ],
+    )
+    client = FakeClient()
+    deltas: list[str] = []
+    saved = ai_summary.summarize_offers(
+        conn,
+        Config(deepseek_input_usd_per_million=2, deepseek_output_usd_per_million=5),
+        now=NOW,
+        model="deepseek-reasoner",
+        offer_id="1",
+        client=client,
+        anonymize=True,
+        on_delta=deltas.append,
+    )
+    assert saved.model == "deepseek-reasoner"
+    assert deltas and json.loads("".join(deltas))["overview"] == "Raport ofert."
+    assert "Oferta 1" not in client.prompt
+    facts = client.offers[0]
+    assert "name" not in facts and not facts["annotations"]
+    assert [event["type"] for event in facts["events"]] == ["zmiana ceny"]
+    report = ai_summary.read_report(saved)
+    assert report.anonymized and report.entries[0].name == "Oferta 1"
+    assert report.cost_usd is None  # stawki dotyczą tylko modelu z konfiguracji
+    assert report.entries[0].metrics["watchers"]["level"] == 18
+    pending = forecast_evaluation.evaluate(conn, now=NOW, source="api", offer_id="1")
+    assert pending.pending_count == 1
+    target = pending.rows[0].forecast.target_at
+    storage.save_collection(conn, offers=[], snapshots=[Snapshot("1", target, 125, 19)])
+    done = forecast_evaluation.evaluate(conn, now=target, offer_id="1")
+    assert done.evaluated_count == 1 and done.mae == 4
+    assert done.rows[0].report_id == saved.id
+
+
+def test_read_report_accepts_pre_priority_two_records_without_backfilling(conn) -> None:
+    seed(conn)
+    fresh = ai_summary.summarize_offers(conn, Config(), now=NOW, offer_id="1", client=FakeClient())
+    legacy = json.loads(fresh.content)
+    del legacy["anonymized"]
+    del legacy["period_start"]
+    del legacy["period_end"]
+    del legacy["entries"][0]["metrics"]
+    del legacy["entries"][0]["forecast"]["method"]
+    report = ai_summary.read_report(replace(fresh, content=json.dumps(legacy)))
+    assert report.anonymized is False and report.entries[0].metrics is None
+    assert report.entries[0].forecast.method == "trend"
+
+
+@responses.activate
+def test_truncated_sse_does_not_save_valid_json_or_forecasts(conn) -> None:
+    seed(conn)
+    customer_json = json.dumps(
+        {
+            "overview": "Kompletny tekst, ale strumień przerwany.",
+            "offers": [
+                {
+                    "offer_id": "1",
+                    "category": "strong",
+                    "confidence": "high",
+                    "reason": "Uzasadnienie",
+                    "forecast_note": "Ocena prognozy",
+                }
+            ],
+        }
+    )
+    frame = json.dumps(
+        {"choices": [{"finish_reason": "stop", "delta": {"content": customer_json}}]}
+    )
+    responses.post(
+        "https://api.deepseek.com/chat/completions",
+        body=f"data: {frame}\n\n",
+        content_type="text/event-stream",
+    )
+    received = []
+    with pytest.raises(AIError, match="przerwało"):
+        ai_summary.summarize_offers(
+            conn,
+            Config(deepseek_api_key="fake-test-key"),
+            now=NOW,
+            offer_id="1",
+            on_delta=received.append,
+        )
+    assert received == [customer_json]
+    assert not storage.list_ai_summaries(conn, offer_id="1", range_key="30d")
+    assert forecast_evaluation.evaluate(conn, now=NOW).total_count == 0
+
+
+class ChatClient:
+    def complete(self, messages, *, on_delta=None, json_mode=True) -> Completion:
+        assert not json_mode
+        self.payload = json.loads(messages[-1]["content"])
+        if on_delta is not None:
+            on_delta("Tutaj ")
+            on_delta("odpowiedź.")
+        return Completion("Tutaj odpowiedź.")
+
+
+def test_anonymous_followup_scopes_and_bounds_transcript(conn) -> None:
+    seed(conn)
+    saved = ai_summary.summarize_offers(
+        conn,
+        Config(),
+        now=NOW,
+        offer_id="1",
+        anonymize=True,
+        client=FakeClient(),
+    )
+    report = ai_summary.read_report(saved)
+    client = ChatClient()
+    preview: list[str] = []
+    turn = ai_summary.ask_about_report(
+        report,
+        Config(),
+        question="Dlaczego oferta 1 rośnie?",
+        history=tuple(ai_summary.ChatTurn(f"Pytanie {i}", "O Oferta 1") for i in range(10)),
+        client=client,
+        on_preview=preview.append,
+    )
+    data = client.payload
+    assert "oferta 1" not in json.dumps(data).lower()
+    assert "overview" not in data and "reason" not in data["offers"][0]
+    assert [row["offer_id"] for row in data["offers"]] == ["1"]
+    assert [item["question"] for item in data["history"]] == ["Pytanie 7", "Pytanie 8", "Pytanie 9"]
+    assert preview == ["Tutaj", "Tutaj odpowiedź."] and turn.answer == "Tutaj odpowiedź."
+
+
+def test_chat_can_use_named_report_context_only_when_privacy_is_off(conn) -> None:
+    seed(conn)
+    report = ai_summary.read_report(
+        ai_summary.summarize_offers(
+            conn,
+            Config(),
+            now=NOW,
+            offer_id="1",
+            client=FakeClient(),
+        )
+    )
+    client = ChatClient()
+    ai_summary.ask_about_report(report, Config(), question="Dlaczego?", client=client)
+    assert client.payload["offers"][0]["name"] == "Oferta 1"
+    ai_summary.ask_about_report(
+        report, Config(), question="Dlaczego?", anonymize=True, client=client
+    )
+    assert "name" not in client.payload["offers"][0]
+    with pytest.raises(AIError, match="Wpisz pytanie"):
+        ai_summary.ask_about_report(report, Config(), question=" " * 1000, client=client)

@@ -6,12 +6,13 @@ w `Europe/Warsaw` należy do `text.py` / UI (SPEC §6 NFR-3).
 Wersja 2.0 dodaje tabele `collect_runs`, `offer_events`, `annotations`, `alert_rules`
 i `app_state` oraz usuwa `ai_comments` (AI wycofane — SPEC-2.0 §10).
 Wersja 3 dodaje niezależną historię raportów AI w `ai_summaries`.
+Wersja 4 dodaje rejestr zapisanych prognoz bez zmiany historii raportów.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,7 +21,7 @@ from pathlib import Path
 from view_tracker_ai_1.errors import StorageError
 from view_tracker_ai_1.models import AlertRule, Annotation, Offer, OfferEvent, Snapshot, Source
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MEMORY_DB = ":memory:"
 
 
@@ -38,6 +39,30 @@ class StoredAISummary:
     created_at: datetime
     prompt_tokens: int | None
     completion_tokens: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedForecast:
+    """A forecast of the recorded visits counter level, not an increment."""
+
+    offer_id: str
+    source: str
+    target_at: datetime
+    estimate: int
+    lower: int
+    upper: int
+    method: str
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastObservation:
+    """A registered forecast and its first recorded same-source value on/after target."""
+
+    forecast: IssuedForecast
+    issued_at: datetime
+    report_id: int | None
+    actual_at: datetime | None
+    actual: int | None
 
 
 _SCHEMA_V2_SQL = """
@@ -140,7 +165,26 @@ CREATE INDEX IF NOT EXISTS idx_ai_summaries_scope_time
   ON ai_summaries (offer_id, range_key, created_at DESC, id DESC);
 """
 
-SCHEMA_SQL = _SCHEMA_V2_SQL + _SCHEMA_V3_SQL
+_SCHEMA_V4_SQL = """
+CREATE TABLE IF NOT EXISTS issued_forecasts (
+  id          INTEGER PRIMARY KEY,
+  report_id   INTEGER REFERENCES ai_summaries(id) ON DELETE SET NULL,
+  offer_id    TEXT NOT NULL,
+  source      TEXT NOT NULL CHECK (source IN ('api', 'synthetic')),
+  issued_at   TEXT NOT NULL,
+  target_at   TEXT NOT NULL CHECK (target_at > issued_at),
+  target_day  TEXT NOT NULL,
+  method      TEXT NOT NULL CHECK (length(trim(method)) > 0),
+  estimate    INTEGER NOT NULL,
+  lower       INTEGER NOT NULL,
+  upper       INTEGER NOT NULL,
+  CHECK (0 <= lower AND lower <= estimate AND estimate <= upper),
+  UNIQUE (offer_id, source, target_day, method)
+);
+CREATE INDEX IF NOT EXISTS idx_issued_forecasts_time ON issued_forecasts (issued_at DESC, id DESC);
+"""
+
+SCHEMA_SQL = _SCHEMA_V2_SQL + _SCHEMA_V3_SQL + _SCHEMA_V4_SQL
 _MIGRATE_V1_TO_V2_SQL = _SCHEMA_V2_SQL + "DROP TABLE IF EXISTS ai_comments;\n"
 
 _INSERT_SNAPSHOT_SQL = """
@@ -180,11 +224,16 @@ def init_db(conn: sqlite3.Connection) -> int:
         return SCHEMA_VERSION
 
     if version == 1:
-        # Apply both steps atomically, retaining one backup of the original database.
-        return _migrate(conn, sql=_MIGRATE_V1_TO_V2_SQL + _SCHEMA_V3_SQL, version=3)
+        # Apply all steps atomically, retaining one backup of the original database.
+        return _migrate(
+            conn, sql=_MIGRATE_V1_TO_V2_SQL + _SCHEMA_V3_SQL + _SCHEMA_V4_SQL, version=4
+        )
 
     if version == 2:
-        return _migrate(conn, sql=_SCHEMA_V3_SQL, version=3)
+        return _migrate(conn, sql=_SCHEMA_V3_SQL + _SCHEMA_V4_SQL, version=4)
+
+    if version == 3:
+        return _migrate(conn, sql=_SCHEMA_V4_SQL, version=4)
 
     raise StorageError(
         f"Nieobsługiwana wersja schematu: {version} (oczekiwana {SCHEMA_VERSION}). "
@@ -580,8 +629,9 @@ def add_ai_summary(
     created_at: datetime,
     prompt_tokens: int | None,
     completion_tokens: int | None,
+    forecasts: Sequence[IssuedForecast] = (),
 ) -> StoredAISummary:
-    """Append a report with its already-validated JSON payload unchanged."""
+    """Append the validated report unchanged and register its forecasts atomically."""
     created_at_iso = to_iso(created_at)
     with conn:
         cursor = conn.execute(
@@ -603,8 +653,11 @@ def add_ai_summary(
                 completion_tokens,
             ),
         )
+        report_id = int(cursor.lastrowid or 0)
+        if forecasts:
+            _insert_forecasts(conn, forecasts, issued_at=created_at_iso, report_id=report_id)
     return StoredAISummary(
-        id=int(cursor.lastrowid or 0),
+        id=report_id,
         offer_id=offer_id,
         range_key=range_key,
         model=model,
@@ -635,6 +688,117 @@ def list_ai_summaries(
         (offer_id, range_key, limit),
     )
     return [_row_to_ai_summary(row) for row in rows]
+
+
+# --- forecast registrations -------------------------------------------------
+def record_forecasts(
+    conn: sqlite3.Connection,
+    forecasts: Sequence[IssuedForecast],
+    *,
+    issued_at: datetime,
+) -> int:
+    """Record forecasts deliberately issued outside a report; return new cohort rows.
+
+    Per offer, source, UTC target day and method, the first registered forecast
+    is kept unchanged. Reports themselves are always appended independently.
+    """
+    if not forecasts:
+        return 0
+    with conn:
+        return _insert_forecasts(conn, forecasts, issued_at=to_iso(issued_at), report_id=None)
+
+
+def _insert_forecasts(
+    conn: sqlite3.Connection,
+    forecasts: Sequence[IssuedForecast],
+    *,
+    issued_at: str,
+    report_id: int | None,
+) -> int:
+    rows = []
+    for forecast in forecasts:
+        target_at = to_iso(forecast.target_at)
+        rows.append(
+            (
+                report_id,
+                forecast.offer_id,
+                forecast.source,
+                issued_at,
+                target_at,
+                target_at[:10],
+                forecast.method,
+                forecast.estimate,
+                forecast.lower,
+                forecast.upper,
+            )
+        )
+    try:
+        cursor = conn.executemany(
+            """
+            INSERT INTO issued_forecasts (
+                report_id, offer_id, source, issued_at, target_at, target_day,
+                method, estimate, lower, upper
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(offer_id, source, target_day, method) DO NOTHING
+            """,
+            rows,
+        )
+    except (sqlite3.IntegrityError, OverflowError) as exc:
+        raise StorageError(f"Nieprawidłowa prognoza do zapisu: {exc}") from exc
+    return cursor.rowcount
+
+
+def list_forecast_observations(
+    conn: sqlite3.Connection,
+    *,
+    now: datetime,
+    offer_id: str | None = None,
+    source: str | None = None,
+) -> list[ForecastObservation]:
+    """Find each forecast issued by `now` and its earliest actual at/after target.
+
+    The single read statement uses a consistent snapshot of both tables. An
+    actual later than `now` is never returned; the service applies its deadline.
+    """
+    now_iso = to_iso(now)
+    sql = """
+        SELECT f.*, s.captured_at AS actual_at, s.visits_count AS actual
+        FROM issued_forecasts AS f
+        LEFT JOIN snapshots AS s ON s.id = (
+            SELECT id FROM snapshots
+            WHERE offer_id = f.offer_id AND source = f.source
+              AND captured_at >= f.target_at AND captured_at <= ?
+            ORDER BY captured_at
+            LIMIT 1
+        )
+        WHERE f.issued_at <= ?
+    """
+    params = [now_iso, now_iso]
+    if offer_id is not None:
+        sql += " AND f.offer_id = ?"
+        params.append(offer_id)
+    if source is not None:
+        sql += " AND f.source = ?"
+        params.append(source)
+    sql += " ORDER BY f.issued_at DESC, f.id DESC"
+    return [
+        ForecastObservation(
+            forecast=IssuedForecast(
+                offer_id=row["offer_id"],
+                source=row["source"],
+                target_at=from_iso(row["target_at"]),
+                estimate=row["estimate"],
+                lower=row["lower"],
+                upper=row["upper"],
+                method=row["method"],
+            ),
+            issued_at=from_iso(row["issued_at"]),
+            report_id=row["report_id"],
+            actual_at=None if row["actual_at"] is None else from_iso(row["actual_at"]),
+            actual=row["actual"],
+        )
+        for row in conn.execute(sql, params)
+    ]
 
 
 # --- odczyt -----------------------------------------------------------------

@@ -42,10 +42,13 @@ błąd bazy → banner, reszta strony nie wywraca się.
 - Wykres Plotly: poziom + dzienne przyrosty, markery anomalii, pionowe znaczniki zdarzeń
   i adnotacji, podtytuł z pokryciem i liczbą punktów. Dla aktywnej oferty z aktualnymi danymi
   przełącznik pokazuje prognozę poziomu wyświetleń na osi głównej: linia przerywana i orientacyjny
-  przedział za 7 dni. Nie wymaga DeepSeek; nie pokazuje się na wykresie obserwujących ani w historii
-  zakończonej przed bieżącą datą.
+  przedział za 7 dni oraz wybraną metodę: ostatni odczyt, trend liniowy lub sezonowość tygodniowa.
+  Nie wymaga DeepSeek; nie pokazuje się na wykresie obserwujących ani dla zakończonego okna.
+  **Zapisz prognozę do weryfikacji** zapisuje ją bez wywoływania AI.
 - Panel **Analiza tej oferty (AI)** → **Wyjaśnij tę ofertę (AI)**. Używa wybranej oferty i zakresu,
-  ma własną historię i nie wysyła pozostałych ofert.
+  ma własną historię i nie wysyła pozostałych ofert. Z zapisanego raportu można przejść do rozmowy.
+- **Skuteczność zapisanych prognoz** pokazuje dla tej oferty pomiary po terminie, prognozy w toku
+  oraz błędy MAE i MAPE, kiedy dostępne są dane do oceny.
 - Karta podsumowania (start/end, min, max, średnia, przyrost, trend, nachylenie, pokrycie,
   punkty), informacja o źródle danych, plakietka „DANE SYNTETYCZNE” przy danych demo.
 - „Co nowego od ostatniej wizyty”.
@@ -69,16 +72,23 @@ błąd bazy → banner, reszta strony nie wywraca się.
 ### Podsumowanie AI (`/ai`)
 
 - Preset lub zakres własny z datami; analizowane są obie metryki (wyświetlenia i obserwujący).
-- „Wygeneruj podsumowanie AI” wysyła do DeepSeek maks. 12 ofert z pomiarami, z typami i datami
-  ostatnich zdarzeń oraz etykietami adnotacji (bez treści notatek). Przy próbce UI pokazuje jej rozmiar.
+- **Model DeepSeek** pozwala przełączyć `deepseek-chat` / `deepseek-reasoner` (oraz model z konfiguracji).
+  Domyślnie **Nie wysyłaj nazw ofert** omija nazwy, etykiety adnotacji i nieznane typy zdarzeń.
+- „Wygeneruj podsumowanie AI” wysyła dane maks. 12 ofert i pokazuje postęp strumienia. Przy próbce
+  UI pokazuje jej rozmiar. Przerwanej odpowiedzi nie zapisuje.
 - Walidowany raport JSON jest prezentowany jako tabela z kategorią, pewnością, uzasadnieniem,
   prognozą poziomu licznika i linkiem do konkretnej oferty. Filtr po ocenie, w tym
   „Do rozważenia usunięcia”; rekomendacja nigdy nie zapisuje zmian w Allegro.
 - Selektor ostatnich 20 raportów SQLite z tego zakresu. „Wygeneruj ponownie” dodaje wpis bez
   nadpisywania poprzedniego, a panel porównania pokazuje zmiany ocen i przyrostów we wspólnej próbce.
-- Liczba tokenów i szacunek kosztu przy ustawionych stawkach. Demo ma plakietkę danych syntetycznych.
-- Bez klucza przycisk jest wyłączony, ale historię można czytać. Błędne odpowiedzi API nie są
-  zapisywane i nie usuwają wcześniejszych raportów.
+- **Dopytaj o raport** przesyła krótkie pytanie o wybrany zapis i pokazuje napływający tekst.
+  Rozmowę można wyczyścić; ograniczona historia jest tylko w sesji. Raport bez nazw pozostaje
+  chroniony także w pytaniach uzupełniających.
+- Liczba tokenów i szacunek kosztu przy stawkach odpowiednich dla modelu z konfiguracji.
+  Plakietka demo oznacza dane syntetyczne. W panelu **Skuteczność zapisanych prognoz** można
+  sprawdzić ocenę dla danej bazy i źródła, bez wywoływania DeepSeek.
+- Bez klucza przyciski AI są wyłączone, ale historię i ocenę prognoz można czytać. Błędne
+  odpowiedzi API nie są zapisywane i nie usuwają wcześniejszych raportów.
 
 ### Dane (`/dane`)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from view_tracker_ai_1.ui import ai_reports, components, state
+from view_tracker_ai_1.ui import ai_reports, components, forecast_results, state
 
 
 def render() -> None:
@@ -12,7 +12,7 @@ def render() -> None:
     config = state.config_for(current)
     components.page_header(
         "Podsumowanie AI",
-        f"Baza: {state.DATABASE_LABELS[current.database]} · model: {config.deepseek_model}",
+        f"Baza: {state.DATABASE_LABELS[current.database]}",
     )
     chosen_range = components.range_control(current)
     now = datetime.now(UTC)
@@ -26,3 +26,9 @@ def render() -> None:
     with components.connection(config) as conn:
         if conn is not None:
             ai_reports.render_reports(conn, config, current, now=now, start=start, end=end)
+            forecast_results.render(
+                conn,
+                now=now,
+                source="synthetic" if current.database == "demo" else "api",
+                key=f"{current.database}:catalog",
+            )

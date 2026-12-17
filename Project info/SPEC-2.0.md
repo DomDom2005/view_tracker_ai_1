@@ -483,10 +483,13 @@ Zakres funkcji z §19 i schemat bazy (v2) się nie zmieniają — migracja nie j
 
 Strona **Podsumowanie AI** (`/ai`) oraz panel **Analiza tej oferty (AI)** w widoku `/oferta`
 korzystają z `POST {DEEPSEEK_BASE_URL}/chat/completions` (domyślnie `https://api.deepseek.com`,
-model `deepseek-chat`, tryb `json_object`). Żądanie jest inicjowane kliknięciem, nie automatycznie.
+model konfigurowalny, domyślnie `deepseek-chat`). UI pozwala wybrać także `deepseek-reasoner`.
+Żądanie jest inicjowane kliknięciem, nie automatycznie. Raport ma format `json_object` i jest
+przesyłany przez SSE, z `temperature=0` dla modeli obsługujących ten parametr.
 
-1. Klient wysyła obie zagregowane metryki, status, nazwę i ID, do 3 typów zdarzeń z czasem i do
-   3 etykiet adnotacji z wybranego okna. Bez treści notatek, surowych zdarzeń i snapshotów,
+1. Klient wysyła obie zagregowane metryki, status, ID oraz do 3 typów zdarzeń z czasem.
+   Domyślnie pomija nazwy, etykiety adnotacji i nieznane typy zdarzeń. Po wyłączeniu anonimizacji
+   trafiają także nazwy i do 3 etykiet. Bez treści notatek, surowych zdarzeń i snapshotów,
    danych kupujących ani tokenów Allegro. Status i etykiety są danymi, nie instrukcjami.
 2. Katalog: maks. 12 ofert z danymi, najlepiej i najsłabiej wypadające według dodatnich przyrostów
    (gdy jest wystarczająco dużo porównywalnych ofert). Pojedyncza oferta: tylko wybrana. Limity:
@@ -495,13 +498,15 @@ model `deepseek-chat`, tryb `json_object`). Żądanie jest inicjowane kliknięci
    oceną, pewnością, uzasadnieniem i komentarzem do prognozy. Oceny: dobrze, słabo, do rozważenia
    usunięcia, neutralna, niewystarczające dane. Słaby wynik nie uprawnia do automatycznego
    usunięcia; przy mniej niż dwóch pomiarach ocena jest niewystarczająca, nie zerowa.
-4. Prognoza poziomu licznika wyświetleń na 7 dni powstaje w Pythonie, niezależnie od AI:
-   Theil–Sen dla ostatniego odczytu na dobę warszawską, maksymalnie 28 dni. Wymaga min. 5 dni
+4. Prognoza poziomu licznika wyświetleń na 7 dni powstaje w Pythonie, niezależnie od AI.
+   Używa ostatniego odczytu na dobę warszawską i maks. 28 dni historii. Wymaga min. 5 dni
    z odczytem, co najmniej połowy dni w obserwowanym przedziale i ostatniego odczytu ≤48 h.
-   Przedział z reszt dopasowania jest orientacyjny; licznik może spadać i to nie są prognozowane
-   nowe odsłony. W widoku Oferty prognozę rysuje przerywana linia przy aktualnym zakresie
-   aktywnej oferty. DeepSeek interpretuje gotową prognozę, nie oblicza jej.
-5. Schemat SQLite v3: `ai_summaries` izoluje raporty przez fizyczny plik bazy, zakres (w tym daty
+   Porównuje ostatni poziom, trend Theila–Sena i medianę dla dnia tygodnia na ≥3 wspólnych
+   historycznych próbach 7-dniowych bez danych z przyszłości. Metodę tygodniową dopuszcza przy
+   obserwacjach z co najmniej trzech tygodni, ≥80% gęstości i ≥2 odczytach na każdy dzień tygodnia.
+   Przy braku podstaw porównania stosuje trend. Przedział z reszt jest orientacyjny, a prognoza
+   nie oznacza liczby nowych odsłon. W widoku Oferty wynik rysuje przerywana linia.
+5. `ai_summaries` izoluje raporty przez fizyczny plik bazy, zakres (w tym daty
    dla zakresu własnego) oraz ID oferty lub brak ID dla katalogu. Zapis dotyczy walidowanego
    wyniku, wersji promptu, modelu, czasu, skrótu danych i tokenów; nie obejmuje surowego promptu.
    UI pokazuje ostatnie 20 zapisów z zakresu i porównanie wspólnych ofert z poprzednim wpisem.
@@ -509,7 +514,18 @@ model `deepseek-chat`, tryb `json_object`). Żądanie jest inicjowane kliknięci
    Bez klucza można czytać historię i używać wykresu prognozy. Przy 429 i 5xx są maks. dwie
    dodatkowe próby z backoffem i respektowaniem `Retry-After` w granicach budżetu; dłuższa
    sugestia serwera kończy próbę. Brak ponowień błędów uwierzytelniania i niepewnych żądań
-   po błędzie sieci. Koszt szacowany tylko z `usage` i obu opcjonalnych stawek USD / mln tokenów.
+   po błędzie sieci ani po rozpoczęciu udanego strumienia HTTP. Przerwanej odpowiedzi bez poprawnego
+   końca SSE i walidacji nie zapisujemy. Szacunek kosztu wymaga `usage` i obu opcjonalnych stawek
+   USD / mln tokenów skonfigurowanych dla bieżącego modelu domyślnego.
+7. **Dopytaj o raport** używa danych z wybranego zapisu i do trzech wcześniejszych wymian
+   w tej sesji, bez dostępu do nowych pomiarów. Limit pytania to 800 znaków. W trybie anonimowym
+   nie przekazuje nazw ani swobodnych opisów z raportu. Podgląd odpowiedzi jest strumieniowany;
+   nie udostępnia treści rozumowania modelu.
+8. Schemat SQLite v4 dodaje `issued_forecasts`. Zapis prognoz z raportu jest atomowy względem
+   zapisu raportu; można też zapisać lokalną prognozę ręcznie bez DeepSeek. Pierwszy zapis dla
+   oferty, źródła, doby terminu UTC i metody pozostaje bez zmian. Nie odtwarzamy prognoz wstecz.
+   Ocena porównuje z pierwszym pomiarem tego samego źródła od terminu do 48 h po nim. MAE jest
+   w jednostkach licznika, MAPE w procentach bez zerowych pomiarów. Raporty v3 pozostają dostępne.
 
-Testy offline obejmują prognozę, walidację, limity, retry, migracje do v3, odczyt raportów
-po restarcie sesji i analizę pojedynczej oferty (`AppTest`).
+Testy offline obejmują wybór metody i ocenę prognoz, walidację, SSE i retry, anonimizację,
+rozmowę w kontekście raportu, migracje do v4 i ścieżki UI przez `AppTest`.

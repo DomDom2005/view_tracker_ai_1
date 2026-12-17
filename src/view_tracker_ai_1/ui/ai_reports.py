@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
+from time import monotonic
 from urllib.parse import urlencode
 
 import streamlit as st
@@ -12,7 +13,7 @@ from view_tracker_ai_1 import ai_summary, storage
 from view_tracker_ai_1.config import Config
 from view_tracker_ai_1.errors import AppError
 from view_tracker_ai_1.text import format_datetime, format_number
-from view_tracker_ai_1.ui import components
+from view_tracker_ai_1.ui import components, forecast_results
 from view_tracker_ai_1.ui.state import UiState
 
 CATEGORY_LABELS = {
@@ -49,10 +50,20 @@ def render_reports(
     flash_key = f"ai-saved:{scope}"
     if st.session_state.pop(flash_key, False):
         st.success("Raport zapisany w historii.")
+    model_col, privacy_col = st.columns(2)
+    model = model_col.selectbox(
+        "Model DeepSeek", ai_summary.model_choices(config), key=f"ai-model:{scope}"
+    )
+    anonymize = privacy_col.toggle(
+        "Nie wysyłaj nazw ofert",
+        value=True,
+        key=f"ai-private:{scope}",
+        help="Wysyła ID zamiast nazw i pomija etykiety adnotacji oraz nieznane typy zdarzeń.",
+    )
     st.caption(
-        "Dopiero po kliknięciu do DeepSeek trafią nazwy i ID ofert, zagregowane statystyki, "
-        "daty i typy zdarzeń oraz krótkie etykiety adnotacji. Treść notatek, dane kupujących "
-        "i tokeny Allegro nie są wysyłane. AI nie zmienia i nie usuwa ofert."
+        "Raport wysyła do DeepSeek ID i statystyki ofert oraz daty i typy zdarzeń. "
+        "Nazwy i etykiety adnotacji trafiają do API tylko po wyłączeniu anonimizacji. "
+        "Notatki, dane kupujących i tokeny Allegro nie są wysyłane. AI nie zmienia ofert."
     )
     if not config.deepseek_api_key:
         st.warning(
@@ -70,17 +81,30 @@ def render_reports(
         type="primary",
         disabled=not bool(config.deepseek_api_key),
     ):
+        progress = st.empty()
+        progress.info("DeepSeek analizuje dane…")
+        received, last_update = 0, float("-inf")
+
+        def on_delta(delta: str) -> None:
+            nonlocal received, last_update
+            received += len(delta)
+            if monotonic() - last_update >= 0.15:
+                progress.info(f"DeepSeek przesyła raport: odebrano {received} znaków…")
+                last_update = monotonic()
+
         try:
-            with st.spinner("DeepSeek analizuje dane…"):
-                ai_summary.summarize_offers(
-                    conn,
-                    config,
-                    range_key=current.range_key,
-                    now=now,
-                    offer_id=offer_id,
-                    start=start,
-                    end=end,
-                )
+            ai_summary.summarize_offers(
+                conn,
+                config,
+                range_key=current.range_key,
+                now=now,
+                offer_id=offer_id,
+                start=start,
+                end=end,
+                model=model,
+                anonymize=anonymize,
+                on_delta=on_delta,
+            )
         except AppError as exc:
             st.error(f"Nie mogę wygenerować podsumowania: {exc}")
         except sqlite3.Error:
@@ -88,6 +112,8 @@ def render_reports(
         else:
             st.session_state[flash_key] = True
             st.rerun()
+        finally:
+            progress.empty()
     if not history:
         st.caption("Brak zapisanych raportów dla tego zakresu.")
         return
@@ -109,6 +135,8 @@ def render_reports(
         st.error(str(exc))
         return
     st.caption("To zapis analizy z chwili wygenerowania. Nowe pomiary nie zmieniają raportu.")
+    if report.anonymized:
+        st.caption("Raport wygenerowano bez wysyłania nazw ofert i etykiet adnotacji.")
     _render_usage(selected, report.cost_usd)
     if any(entry.source == "synthetic" for entry in report.entries):
         components.synthetic_badge()
@@ -119,6 +147,87 @@ def render_reports(
         _render_entry(report.entries[0])
     if position + 1 < len(history):
         _render_comparison(report, history[position + 1])
+    with st.expander("Dopytaj o raport"):
+        _render_followup(
+            report, config, model=model, anonymize=anonymize, key=f"{scope}:{selected.id}"
+        )
+
+
+def _render_followup(
+    report: ai_summary.AnalysisReport,
+    config: Config,
+    *,
+    model: str,
+    anonymize: bool,
+    key: str,
+) -> None:
+    private = report.anonymized or anonymize
+    scope = (str(config.effective_db_path), key, model, private)
+    store_key = "ai-chat:active"
+    previous_scope, history = st.session_state.get(store_key, (None, ()))
+    if scope != previous_scope:
+        st.session_state.pop(store_key, None)
+        history = ()
+    disabled = not config.deepseek_api_key
+    st.caption(
+        f"Model: {model}. Rozmowa dotyczy tylko tego zapisu; do API trafiają maksymalnie "
+        f"{ai_summary.MAX_CHAT_TURNS} wcześniejsze wymiany. Nie wpisuj danych wrażliwych."
+    )
+    if private:
+        st.caption("Anonimizacja aktywna: kontekst używa ID ofert zamiast nazw.")
+    if history and st.button("Wyczyść rozmowę", key=f"ai-clear:{key}"):
+        st.session_state.pop(store_key, None)
+        st.rerun()
+    transcript = st.container()
+    with transcript:
+        for turn in history:
+            _chat_turn(turn)
+    with st.form(f"ai-chat:{key}:{model}:{private}", clear_on_submit=True):
+        question = st.text_input(
+            "Pytanie o raport",
+            placeholder="Np. Dlaczego oferta z ID 123 została oceniona słabo?",
+            max_chars=ai_summary.MAX_QUESTION_LENGTH,
+            disabled=disabled,
+        )
+        submitted = st.form_submit_button("Zapytaj", disabled=disabled)
+    if not submitted:
+        return
+    with transcript:
+        pending = st.empty()
+    pending.caption("DeepSeek odpowiada…")
+    last_update = float("-inf")
+
+    def on_preview(text: str) -> None:
+        nonlocal last_update
+        if text and monotonic() - last_update >= 0.15:
+            pending.text(text)
+            last_update = monotonic()
+
+    try:
+        turn = ai_summary.ask_about_report(
+            report,
+            config,
+            question=question,
+            history=history,
+            model=model,
+            anonymize=private,
+            on_preview=on_preview,
+        )
+    except AppError as exc:
+        st.error(f"Nie mogę odpowiedzieć: {exc}")
+    else:
+        recent = (*history, turn)[-ai_summary.MAX_CHAT_TURNS :]
+        st.session_state[store_key] = (scope, recent)
+        st.rerun()
+    finally:
+        pending.empty()
+
+
+def _chat_turn(turn: ai_summary.ChatTurn) -> None:
+    with st.chat_message("user"):
+        st.text(turn.question)
+    with st.chat_message("assistant"):
+        st.text(turn.answer)
 
 
 def _render_usage(saved: storage.StoredAISummary, cost: float | None) -> None:
@@ -172,6 +281,11 @@ def _render_catalog(report: ai_summary.AnalysisReport, current: UiState, *, key:
                 "Uzasadnienie": entry.reason,
                 "Przyrost wyświetleń": entry.gained,
                 "Poziom za 7 dni": None if entry.forecast is None else entry.forecast.estimate,
+                "Metoda prognozy": (
+                    None
+                    if entry.forecast is None
+                    else forecast_results.method_label(entry.forecast.method)
+                ),
                 "Szacowany przedział": _interval(entry),
                 "Dane": "demo" if entry.source == "synthetic" else "API",
                 "Otwórz": _offer_link(current, entry.offer_id),
@@ -211,7 +325,8 @@ def _render_entry(entry: ai_summary.ReportEntry) -> None:
         st.metric("Szacowany poziom licznika za 7 dni", format_number(forecast.estimate))
         st.caption(
             f"Na {format_datetime(forecast.target_at)} · przedział orientacyjny: "
-            f"{_interval(entry)}. To nie jest liczba nowych wyświetleń."
+            f"{_interval(entry)} · metoda: {forecast_results.method_label(forecast.method)}. "
+            "To nie jest liczba nowych wyświetleń."
         )
     st.text(entry.forecast_note)
 

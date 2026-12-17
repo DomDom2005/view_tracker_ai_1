@@ -47,9 +47,16 @@ Aplikacja ma sześć widoków (szczegóły w [`docs/ui-flows.md`](docs/ui-flows.
 **Podsumowanie AI (DeepSeek).** Wybierz zakres i kliknij **Wygeneruj podsumowanie AI**, albo
 użyj **Wyjaśnij tę ofertę (AI)** w widoku konkretnej oferty. Przy większym katalogu do jednego
 raportu trafia maks. 12 ofert z pomiarami, z obu krańców rankingu przyrostu wyświetleń, gdy
-jest dostatecznie dużo porównywalnych ofert. Pozostałe oferty sprawdzisz osobno. DeepSeek zwraca
-ustrukturyzowany JSON; aplikacja sprawdza poprawność pól i ID przed zapisem. „Do rozważenia
-usunięcia” to rekomendacja do ręcznej weryfikacji, nie akcja w Allegro.
+jest dostatecznie dużo porównywalnych ofert. Pozostałe oferty sprawdzisz osobno. Możesz wybrać
+`deepseek-chat`, `deepseek-reasoner` lub model z konfiguracji. W czasie przesyłania raportu
+aplikacja pokazuje postęp; zapisuje tylko kompletny i poprawny JSON. „Do rozważenia usunięcia”
+to rekomendacja do ręcznej weryfikacji, nie akcja w Allegro.
+
+Przełącznik **Nie wysyłaj nazw ofert** jest domyślnie włączony: DeepSeek dostaje ID zamiast nazw,
+bez etykiet adnotacji i nieznanych typów zdarzeń. Lokalny raport nadal pokazuje nazwy. W panelu
+**Dopytaj o raport** odpowiedź pojawia się na bieżąco. Chat analizuje tylko wybrany zapis,
+pamięta do trzech wcześniejszych wymian w sesji i nie aktualizuje oferty ani raportu.
+Nie wpisuj w pytaniach danych wrażliwych.
 
 Raporty zapisują się w SQLite osobno dla bazy, zakresu i oferty (lub raportu katalogowego).
 Możesz otworzyć ostatnie 20 zapisów z danego zakresu, porównać wspólne oferty z wcześniejszym
@@ -60,12 +67,20 @@ wymianie efemerycznego dysku Streamlit Community Cloud).
 Prognoza szacuje **poziom licznika za 7 dni**, a nie liczbę nowych wyświetleń. Może wskazywać
 spadek. Aplikacja używa maks. 28 dni danych; wymaga min. 5 dni z pomiarami, wypełnienia co
 najmniej połowy okresu obserwacji i odczytu nie starszego niż 48 h. Przedział z błędów
-historycznego dopasowania jest orientacyjny. Danych demo nie interpretuj jako wyników rynku.
+historycznego dopasowania jest orientacyjny. Metodę wybiera na podstawie historycznych prób
+siedmiodniowych: ostatni odczyt, odporny trend liniowy lub sezonowość tygodniowa, gdy danych
+jest dość na uczciwe porównanie. Gdy nie ma podstaw do porównania, zostaje trend.
+
+Raport AI zapisuje prognozy w SQLite. Bez klucza API możesz też użyć przycisku
+**Zapisz prognozę do weryfikacji** przy wykresie oferty. W panelu **Skuteczność zapisanych prognoz**
+zobaczysz wynik po pojawieniu się pomiaru w terminie lub do 48 h po nim. MAE pokazuje średni
+błąd w jednostkach licznika, a MAPE — w procentach (bez rzeczywistych zer). Prognozy demo i API
+są oceniane osobno.
 
 Klucz ustaw jako `DEEPSEEK_API_KEY` w lokalnej konfiguracji lub w *Settings → Secrets* na
 Streamlit Community Cloud. Raport pokazuje tokeny zwrócone przez API i orientacyjny koszt,
-jeśli podasz obie stawki na milion tokenów dla używanego modelu (bez rabatów za cache i bez
-ponowień). Gdy nie ma stawek lub danych o użyciu, aplikacja nie zgaduje ceny.
+jeśli podasz obie stawki na milion tokenów dla domyślnego modelu z konfiguracji (bez rabatów
+za cache i bez ponowień). Przy innym modelu lub braku danych o użyciu aplikacja nie zgaduje ceny.
 
 Zrzuty ekranu są celowo pominięte — dokumentacja opisuje interfejs tekstowo.
 
@@ -213,8 +228,8 @@ pytest -q --cov=src/view_tracker_ai_1 --cov-report=term-missing
 
 Testy działają **offline** — sieć jest zablokowana w `tests/conftest.py` (poza loopbackiem
 potrzebnym runtime'owi Streamlita), a HTTP mockuje `responses`. Sprawdzane są m.in.: analityka
-(przedziały, anomalie, trend, pokrycie, prognoza), migracje do v3, historia AI, walidacja JSON,
-ponowienia DeepSeek, parser zdarzeń, alerty, pętla kolektora oraz strony przez `AppTest`.
+(przedziały, anomalie, trend, pokrycie, porównanie i ocena prognoz), migracje do v4, historia AI,
+walidacja JSON, streaming i ponowienia DeepSeek, parser zdarzeń, alerty oraz strony przez `AppTest`.
 
 Wycofane w 2.0: moduł AI (`ai_comment.py`), CLI (`cli.py`), wykresy PNG i raport HTML
 (`charts.py`, `report.py`), zależności `anthropic`/`matplotlib`/`jinja2` oraz tabela `ai_comments`.
@@ -226,9 +241,10 @@ Wycofane w 2.0: moduł AI (`ai_comment.py`), CLI (`cli.py`), wykresy PNG i rapor
   wzór: `.streamlit/secrets.example.toml`, plik `.streamlit/secrets.toml` ignorowany przez git); environment i `.env` mają
   pierwszeństwo, sekrety z `st.secrets` uzupełniają braki — dotyczy to także `DEEPSEEK_API_KEY`.
 - Klucz DeepSeek trafia do `DEEPSEEK_BASE_URL` (domyślnie `https://api.deepseek.com`); przekierowania
-  są wyłączone. Tylko na żądanie wysyłane są agregaty, nazwy i ID ofert, typy i daty zdarzeń
-  oraz krótkie etykiety adnotacji. Nie są przekazywane notatki adnotacji, surowe odpowiedzi Allegro,
-  dane kupujących ani tokeny Allegro. Nie wpisuj danych wrażliwych w etykietach przeznaczonych do AI.
+  są wyłączone. Tylko na żądanie wysyłane są agregaty, ID ofert, typy i daty zdarzeń oraz
+  pytania i kontekst rozmowy. Nazwy i etykiety z bazy trafiają do API tylko po wyłączeniu
+  anonimizacji; aplikacja nie wysyła notatek adnotacji, surowych odpowiedzi ani tokenów Allegro.
+  Nie wpisuj danych wrażliwych w pytaniach ani etykietach używanych do analizy AI.
 - Tokeny: `~/.config/view_tracker_ai_1/tokens.json`, katalog `700`, plik `600`, zapis atomowy.
 - Aplikacja nie pokazuje tokenów, nie zapisuje ich w URL ani w stanie sesji; logi przechodzą
   przez filtr maskujący `Authorization`, JWT, `client_secret` i klucze API.

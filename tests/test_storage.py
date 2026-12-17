@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,39 @@ def make_snapshot(
     )
 
 
+def _add_report(
+    conn: sqlite3.Connection,
+    *,
+    created_at: datetime = T0,
+    forecasts: tuple[storage.IssuedForecast, ...] = (),
+) -> storage.StoredAISummary:
+    return storage.add_ai_summary(
+        conn,
+        offer_id="123",
+        range_key="7d",
+        model="example-model",
+        prompt_version="v1",
+        data_fingerprint="example-fingerprint",
+        content='{"entries": [{"offer_id":"123","forecast":{"estimate":37}}]}',
+        created_at=created_at,
+        prompt_tokens=None,
+        completion_tokens=None,
+        forecasts=forecasts,
+    )
+
+
+def _forecast() -> storage.IssuedForecast:
+    return storage.IssuedForecast(
+        offer_id="123",
+        source="api",
+        target_at=T0 + timedelta(days=7),
+        estimate=37,
+        lower=30,
+        upper=45,
+        method="trend-v1",
+    )
+
+
 @pytest.fixture()
 def conn() -> sqlite3.Connection:
     connection = storage.connect(storage.MEMORY_DB)
@@ -76,6 +110,7 @@ def test_init_db_creates_expected_tables(conn: sqlite3.Connection) -> None:
         "alert_rules",
         "app_state",
         "ai_summaries",
+        "issued_forecasts",
     } <= names
     assert "ai_comments" not in names  # AI wycofane w 2.0 (SPEC-2.0 §10)
 
@@ -132,8 +167,8 @@ def test_migration_from_v1_keeps_data_and_drops_ai_table(tmp_path: Path) -> None
 
     with closing(storage.connect(path)) as connection:
         assert storage.schema_version(connection) == 1
-        assert storage.init_db(connection) == 3
-        assert storage.schema_version(connection) == 3
+        assert storage.init_db(connection) == 4
+        assert storage.schema_version(connection) == 4
         assert storage.count_snapshots(connection) == 1
         assert [offer.name for offer in storage.list_offers(connection)] == ["Suszarka"]
         assert storage.list_ai_summaries(connection, offer_id="1", range_key="7d") == []
@@ -143,7 +178,7 @@ def test_migration_from_v1_keeps_data_and_drops_ai_table(tmp_path: Path) -> None
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         assert "ai_comments" not in names
-        assert {"collect_runs", "ai_summaries"} <= names
+        assert {"collect_runs", "ai_summaries", "issued_forecasts"} <= names
 
     (backup_path,) = tmp_path.glob("stara.db.bak-*")
     with closing(storage.connect(backup_path)) as backup:
@@ -173,8 +208,8 @@ def test_direct_v2_upgrade_preserves_existing_tables_and_wal_data(tmp_path: Path
             writer.execute("INSERT INTO custom_data VALUES ('preserve me')")
 
         with closing(storage.connect(path)) as connection:
-            assert storage.init_db(connection) == 3
-            assert storage.schema_version(connection) == 3
+            assert storage.init_db(connection) == 4
+            assert storage.schema_version(connection) == 4
             assert storage.count_snapshots(connection) == 1
             assert storage.get_state(connection, "collect_interval") == "3600"
             assert [item.id for item in storage.list_annotations(connection)] == [annotation_id]
@@ -190,26 +225,58 @@ def test_direct_v2_upgrade_preserves_existing_tables_and_wal_data(tmp_path: Path
             assert [item.id for item in storage.list_annotations(backup)] == [annotation_id]
 
 
-def test_failed_v3_upgrade_preserves_v1_schema_and_data(tmp_path: Path) -> None:
+def test_v3_upgrade_preserves_report_contents_without_backfilling(tmp_path: Path) -> None:
+    path = tmp_path / "v3.db"
+    _build_v1_database(path)
+    with closing(storage.connect(path)) as connection:
+        storage.migrate_v1_to_v2(connection)
+        connection.executescript(
+            """
+            CREATE TABLE ai_summaries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, offer_id TEXT, range_key TEXT NOT NULL,
+              model TEXT NOT NULL, prompt_version TEXT NOT NULL, data_fingerprint TEXT NOT NULL,
+              content TEXT NOT NULL, created_at TEXT NOT NULL, prompt_tokens INTEGER,
+              completion_tokens INTEGER
+            );
+            CREATE INDEX idx_ai_summaries_scope_time
+                ON ai_summaries (offer_id, range_key, created_at DESC, id DESC);
+            UPDATE schema_version SET version = 3;
+            """
+        )
+        report = _add_report(connection)
+        (v1_backup,) = tmp_path.glob("v3.db.bak-*")
+
+        assert storage.init_db(connection) == 4
+        assert storage.init_db(connection) == 4
+        assert storage.list_ai_summaries(connection, offer_id="123", range_key="7d") == [report]
+        assert storage.list_forecast_observations(connection, now=T0 + timedelta(days=30)) == []
+        assert storage.count_snapshots(connection) == 1
+
+    (v3_backup,) = set(tmp_path.glob("v3.db.bak-*")) - {v1_backup}
+    with closing(storage.connect(v3_backup)) as backup:
+        assert storage.schema_version(backup) == 3
+        assert storage.list_ai_summaries(backup, offer_id="123", range_key="7d") == [report]
+
+
+def test_failed_v4_upgrade_preserves_v1_schema_and_data(tmp_path: Path) -> None:
     path = tmp_path / "stara.db"
     _build_v1_database(path)
 
     with closing(storage.connect(path)) as connection:
         # An incompatible pre-existing table must not be dropped or replaced.
         with connection:
-            connection.execute("CREATE TABLE ai_summaries (existing_value TEXT)")
-            connection.execute("INSERT INTO ai_summaries VALUES ('preserve me')")
+            connection.execute("CREATE TABLE issued_forecasts (existing_value TEXT)")
+            connection.execute("INSERT INTO issued_forecasts VALUES ('preserve me')")
 
-        with pytest.raises(StorageError, match="Migracja bazy do wersji 3"):
+        with pytest.raises(StorageError, match="Migracja bazy do wersji 4"):
             storage.init_db(connection)
 
         assert storage.schema_version(connection) == 1
         assert connection.execute("SELECT text FROM ai_comments").fetchone()[0] == "komentarz"
-        assert connection.execute("SELECT existing_value FROM ai_summaries").fetchone()[0] == (
-            "preserve me"
-        )
+        value = connection.execute("SELECT existing_value FROM issued_forecasts").fetchone()[0]
+        assert value == "preserve me"
         names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
-        assert "collect_runs" not in names
+        assert not {"collect_runs", "ai_summaries"} & names
 
 
 def test_migration_is_idempotent(tmp_path) -> None:
@@ -430,6 +497,59 @@ def test_log_action_stores_row(conn: sqlite3.Connection) -> None:
     assert row["action"] == "price"
     assert row["response_status"] == 200
     assert row["ts"] == storage.to_iso(T0)
+
+
+# --- forecast registrations --------------------------------------------------
+def test_reports_append_even_when_their_forecasts_share_one_cohort(tmp_path: Path) -> None:
+    path = tmp_path / "forecasts.db"
+    forecast = _forecast()
+    second_issued_at = T0 + timedelta(hours=5)
+    changed = replace(forecast, estimate=40, target_at=forecast.target_at + timedelta(hours=5))
+    with closing(storage.connect(path)) as writer:
+        storage.init_db(writer)
+        first = _add_report(writer, forecasts=(forecast, forecast))
+        second = _add_report(writer, created_at=second_issued_at, forecasts=(changed,))
+
+    with closing(storage.connect(path)) as reader:
+        assert storage.list_ai_summaries(reader, offer_id="123", range_key="7d") == [second, first]
+        (observation,) = storage.list_forecast_observations(reader, now=second_issued_at)
+        assert observation.forecast == forecast
+        assert observation.issued_at == T0
+        assert observation.report_id == first.id
+
+
+def test_report_and_forecasts_roll_back_when_registration_fails(conn: sqlite3.Connection) -> None:
+    forecast = _forecast()
+    retrospective = replace(forecast, target_at=T0)
+    with pytest.raises(StorageError, match="Nieprawidłowa prognoza"):
+        _add_report(conn, forecasts=(forecast, retrospective))
+
+    assert storage.list_ai_summaries(conn, offer_id="123", range_key="7d") == []
+    assert storage.list_forecast_observations(conn, now=T0) == []
+
+
+def test_manual_forecast_counts_unique_offer_source_method_and_utc_day(
+    conn: sqlite3.Connection,
+) -> None:
+    forecast = _forecast()
+    local_target = forecast.target_at.astimezone(timezone(timedelta(hours=14)))
+    same_utc_day = replace(forecast, target_at=local_target)
+    independent = (
+        replace(forecast, offer_id="456"),
+        replace(forecast, source="synthetic"),
+        replace(forecast, method="another-v1"),
+        replace(forecast, target_at=forecast.target_at + timedelta(days=1)),
+    )
+    assert storage.record_forecasts(conn, (), issued_at=T0) == 0
+    assert storage.record_forecasts(conn, (forecast,), issued_at=T0) == 1
+    assert storage.record_forecasts(conn, (same_utc_day, *independent), issued_at=T0) == 4
+    assert storage.record_forecasts(conn, independent, issued_at=T0) == 0
+    _add_report(conn, forecasts=(forecast,))
+
+    observations = storage.list_forecast_observations(conn, now=T0)
+    assert len(observations) == 5
+    assert {observation.forecast for observation in observations} == {forecast, *independent}
+    assert all(observation.report_id is None for observation in observations)
 
 
 # --- czas i osobne bazy ------------------------------------------------------

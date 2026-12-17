@@ -7,7 +7,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from view_tracker_ai_1.forecast import VisitsForecast, forecast_visits
+from view_tracker_ai_1.forecast import (
+    VisitsForecast,
+    _daily_levels,
+    _rolling_errors,
+    forecast_visits,
+)
 from view_tracker_ai_1.models import SeriesPoint
 
 NOW = datetime(2026, 10, 28, 12, tzinfo=UTC)
@@ -149,3 +154,106 @@ def test_naive_now_is_treated_as_utc_without_changing_the_target_representation(
 def test_overflow_is_not_returned_as_a_forecast() -> None:
     assert forecast_visits(daily([1, 2, 3, 4, 10**400]), now=NOW) is None
     assert forecast_visits((), now=datetime.max.replace(tzinfo=UTC)) is None
+
+
+def test_legacy_constructor_defaults_to_trend() -> None:
+    assert VisitsForecast(NOW, 90, NOW + 7 * DAY, 100, 98, 102).method == "trend"
+
+
+def test_too_few_folds_keep_legacy_trend_before_simpler_tie_break() -> None:
+    for days, method in ((13, "trend"), (14, "naive")):
+        forecast = forecast_visits(daily([100] * days), now=NOW)
+        assert forecast is not None
+        assert forecast.method == method
+        assert forecast.lower == forecast.estimate == forecast.upper == 100
+
+
+def test_validated_linear_history_prefers_trend() -> None:
+    forecast = forecast_visits(daily(list(range(20, 160, 5))), now=NOW)
+
+    assert forecast is not None
+    assert forecast.method == "trend"
+    assert forecast.lower == forecast.estimate == forecast.upper == 190
+
+
+def test_validated_level_shift_can_prefer_naive() -> None:
+    forecast = forecast_visits(daily([400] * 15 + [100] * 13), now=NOW)
+
+    assert forecast is not None
+    assert forecast.method == "naive"
+    assert forecast.estimate == forecast.baseline == 100
+    assert (forecast.lower, forecast.upper) == (0, 261)  # ceil(15 * 300 / 28)
+
+
+@pytest.fixture
+def seasonal_history() -> tuple[SeriesPoint, ...]:
+    # The UTC date of every reading is the day before its Warsaw date.
+    end = datetime(2026, 10, 27, 0, 30, tzinfo=ZoneInfo("Europe/Warsaw"))
+    weekday_levels = [35, 90, 10, 120, 45, 65, 20]
+    dates = [end - (27 - i) * DAY for i in range(28)]
+    return tuple(
+        SeriesPoint(at, weekday_levels[at.weekday()] + (9 if i == 20 else 0))
+        for i, at in enumerate(dates)
+    )
+
+
+@pytest.mark.parametrize("offset", [0, 2**63 - 1000])
+def test_weekly_uses_target_warsaw_weekday_and_its_own_residuals(
+    seasonal_history: tuple[SeriesPoint, ...], offset: int
+) -> None:
+    now = seasonal_history[-1].captured_at + DAY
+    points = tuple(
+        SeriesPoint(point.captured_at, point.value + offset) for point in seasonal_history
+    )
+    forecast = forecast_visits(points, now=now)
+
+    assert forecast is not None
+    assert forecast.method == "weekly"
+    assert forecast.baseline == offset + 90  # Tuesday, the last observed Warsaw day.
+    assert forecast.target_at == now + 7 * DAY
+    assert forecast.estimate == offset + 10  # Wednesday in Warsaw, Tuesday in UTC.
+    assert (forecast.lower, forecast.upper) == (offset + 9, offset + 11)  # ceil(9 / 27)
+    assert forecast_visits(tuple(reversed(points)), now=now) == forecast
+
+
+@pytest.mark.parametrize("reason", ["too-few-folds", "missing-weekday", "low-density"])
+def test_weekly_requires_adequate_shared_folds_and_weekday_support(
+    seasonal_history: tuple[SeriesPoint, ...], reason: str
+) -> None:
+    if reason == "too-few-folds":
+        points = seasonal_history[-22:]
+    elif reason == "missing-weekday":
+        points = tuple(point for point in seasonal_history if point.captured_at.weekday() != 2)
+    else:
+        points = seasonal_history[:2] + seasonal_history[8:]
+
+    forecast = forecast_visits(points, now=seasonal_history[-1].captured_at)
+
+    assert forecast is not None
+    assert forecast.method != "weekly"
+
+
+def test_validation_compares_methods_on_the_same_folds() -> None:
+    points = daily(list(range(5, 55, 5)) + [50] * 18)
+    folds = _rolling_errors(_daily_levels(points, NOW), weekly=True)
+    common = [fold for fold in folds if "weekly" in fold]
+    # Comparing MAE on all naive folds against only the weekly-eligible folds
+    # would favor weekly here. On the common folds naive is more accurate.
+    weekly_mae = sum(fold["weekly"] for fold in common) / len(common)
+    assert sum(fold["naive"] for fold in common) / len(common) < weekly_mae
+    assert weekly_mae < sum(fold["naive"] for fold in folds) / len(folds)
+    forecast = forecast_visits(points, now=NOW)
+    assert forecast is not None
+    assert forecast.method == "naive"
+
+
+def test_validation_uses_only_origin_prefix_and_exact_seventh_local_day() -> None:
+    end = NOW - 30 * DAY
+    points = daily([100, 110, 120, 130, 140, 8000, 4000, 3000, 9000, 2000, 7777, 210], end=end)
+    # The first eligible origin has five observations. A same-date holdout
+    # captured earlier than its nominal forecast time only supplies the level.
+    holdout = SeriesPoint(end - timedelta(hours=4), 210)
+    daily_levels = _daily_levels(points[:-1] + (holdout,), end)
+
+    assert _rolling_errors(daily_levels, weekly=False) == [{"naive": 70, "trend": 0}]
+    assert _rolling_errors(daily_levels[:-1], weekly=False) == []

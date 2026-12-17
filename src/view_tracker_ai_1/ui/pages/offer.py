@@ -9,7 +9,7 @@ from typing import cast
 
 import streamlit as st
 
-from view_tracker_ai_1 import services
+from view_tracker_ai_1 import ai_summary, services, storage
 from view_tracker_ai_1.errors import AppError, AuthError, EventError
 from view_tracker_ai_1.forecast import forecast_visits
 from view_tracker_ai_1.models import Metric
@@ -25,7 +25,7 @@ from view_tracker_ai_1.text import (
     points_label,
     range_label,
 )
-from view_tracker_ai_1.ui import ai_reports, charts, components, state
+from view_tracker_ai_1.ui import ai_reports, charts, components, forecast_results, state
 
 __all__ = ["render"]
 
@@ -184,8 +184,21 @@ def render() -> None:
         )
         with st.expander("Analiza tej oferty (AI)"):
             ai_reports.render_reports(
-                conn, config, current, now=now, offer_id=chosen_id, start=start, end=end,
+                conn,
+                config,
+                current,
+                now=now,
+                offer_id=chosen_id,
+                start=start,
+                end=end,
             )
+        forecast_results.render(
+            conn,
+            now=now,
+            offer_id=chosen_id,
+            source=view.series.source,
+            key=f"{current.database}:{chosen_id}",
+        )
         _whats_new_block(
             conn,
             chosen_id,
@@ -219,39 +232,55 @@ def _render_offer(
         conn, view.offer.offer_id, since=since, until=until
     )
     markers = [
-        charts.ChartMarker(at=event.occurred_at, label=event_label(event.type))
-        for event in events
+        charts.ChartMarker(at=event.occurred_at, label=event_label(event.type)) for event in events
     ] + [
         charts.ChartMarker(at=item.occurred_at, label=item.label, kind="annotation")
         for item in annotations
     ]
     forecast = (
         forecast_visits(view.series.points, now=now)
-        if show_forecast and view.offer.status == "ACTIVE" and view.points
-        and metric in ("visits", "both") else None
+        if show_forecast
+        and view.offer.status == "ACTIVE"
+        and view.points
+        and metric in ("visits", "both")
+        else None
     )
     if forecast is not None and not st.toggle("Pokaż prognozę na 7 dni", value=True):
         forecast = None
     figure = charts.build_figure(
-        view, metric=metric, range_text=range_text, markers=markers, forecast=forecast,
+        view,
+        metric=metric,
+        range_text=range_text,
+        markers=markers,
+        forecast=forecast,
     )
     st.plotly_chart(figure, width="stretch", key=f"chart-{metric}")
     if forecast is not None:
         st.caption(
             f"Prognoza poziomu licznika: {format_number(forecast.estimate)} "
             f"(przedział orientacyjny {format_number(forecast.lower)}–"
-            f"{format_number(forecast.upper)}). To nie jest liczba nowych wyświetleń."
+            f"{format_number(forecast.upper)}) · metoda: "
+            f"{forecast_results.method_label(forecast.method)}. "
+            "To nie jest liczba nowych wyświetleń."
         )
+        if st.button("Zapisz prognozę do weryfikacji", key=f"forecast-save:{view.offer.offer_id}"):
+            record = ai_summary.issued_forecast(view.offer.offer_id, view.series.source, forecast)
+            try:
+                inserted = storage.record_forecasts(conn, (record,), issued_at=now)
+            except (AppError, sqlite3.Error):
+                st.error("Nie udało się zapisać prognozy w bazie.")
+            else:
+                if inserted:
+                    st.success("Prognoza zapisana. Po upływie 7 dni sprawdź jej skuteczność.")
+                else:
+                    st.info("Prognoza tej metody na dany dzień jest już zapisana.")
 
     summary = view.summary
     _summary_card(view, metric=metric)
     source_text = "dane syntetyczne" if view.series.is_synthetic else "dane z API"
     extra = ""
     if view.secondary_series is not None and view.secondary_series.points:
-        extra = (
-            f" · obserwujący teraz: "
-            f"{format_number(view.secondary_series.points[-1].value)}"
-        )
+        extra = f" · obserwujący teraz: {format_number(view.secondary_series.points[-1].value)}"
     st.caption(
         f"Źródło: {source_text}{extra} · anomalie: {len(summary.anomalies)} · "
         f"luki > 2 h: {view.gaps} · snapshoty w bazie: {format_number(view.snapshots)} · "
@@ -303,9 +332,7 @@ def _whats_new_block(
     with st.container(border=True):
         st.markdown("#### Co nowego od ostatniej wizyty")
         if news.first_visit:
-            st.caption(
-                "Pierwsza wizyta na tej ofercie — od teraz zapamiętujemy punkt odniesienia."
-            )
+            st.caption("Pierwsza wizyta na tej ofercie — od teraz zapamiętujemy punkt odniesienia.")
         else:
             delta = "—" if news.level_delta is None else f"{news.level_delta:+d}"
             st.write(
@@ -402,8 +429,7 @@ def _events_and_annotations(
             )
             options = [item.id for item in annotations]
             labels = {
-                item.id: f"{item.occurred_at:%d.%m.%Y} — {item.label}"
-                for item in annotations
+                item.id: f"{item.occurred_at:%d.%m.%Y} — {item.label}" for item in annotations
             }
             chosen = st.selectbox(
                 "Usuń adnotację",
@@ -456,11 +482,7 @@ def _alerts_block(conn: sqlite3.Connection, offer_id: str, *, now: datetime) -> 
         )
         st.rerun()
 
-    rules = [
-        rule
-        for rule in services.alert_rules(conn)
-        if rule.offer_id in (None, offer_id)
-    ]
+    rules = [rule for rule in services.alert_rules(conn) if rule.offer_id in (None, offer_id)]
     if rules:
         st.caption(
             "Reguły: "
