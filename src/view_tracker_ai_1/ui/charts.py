@@ -13,6 +13,7 @@ from datetime import datetime, time
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from view_tracker_ai_1.forecast import VisitsForecast
 from view_tracker_ai_1.models import Metric
 from view_tracker_ai_1.services import IndexedSeries, OfferView
 from view_tracker_ai_1.text import (
@@ -84,6 +85,7 @@ def build_figure(
     metric: Metric | str,
     range_text: str,
     markers: Sequence[ChartMarker] = (),
+    forecast: VisitsForecast | None = None,
 ) -> go.Figure:
     """Wykres dwupanelowy: poziom licznika + dzienne przyrosty (z anomaliami).
 
@@ -147,6 +149,26 @@ def build_figure(
             row=1,
             col=1,
             secondary_y=True,
+        )
+
+    if forecast is not None and metric in ("visits", "both"):
+        figure.add_trace(
+            go.Scatter(
+                x=[to_local(forecast.baseline_at), to_local(forecast.target_at)],
+                y=[forecast.baseline, forecast.estimate],
+                mode="lines+markers",
+                name="Prognoza poziomu za 7 dni",
+                line={"color": "#16696c", "width": 2, "dash": "dash"},
+                error_y={
+                    "type": "data",
+                    "symmetric": False,
+                    "array": [0, forecast.upper - forecast.estimate],
+                    "arrayminus": [0, forecast.estimate - forecast.lower],
+                    "color": "#16696c",
+                },
+                hovertemplate="%{x|%d.%m.%Y %H:%M}<br>%{y:,.0f}<extra>Prognoza</extra>",
+            ),
+            row=1, col=1, secondary_y=False,
         )
 
     anomalies = view.summary.anomalies

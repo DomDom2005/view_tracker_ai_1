@@ -6,13 +6,14 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import date, datetime, time, timedelta
 
 import streamlit as st
 
 from view_tracker_ai_1 import __version__, queries, services, storage
 from view_tracker_ai_1.config import Config
 from view_tracker_ai_1.errors import AppError, StorageError
-from view_tracker_ai_1.text import format_datetime, range_label
+from view_tracker_ai_1.text import LOCAL_TZ, format_datetime, range_label
 from view_tracker_ai_1.ui.state import (
     DATABASE_LABELS,
     DATABASE_NAMES,
@@ -146,6 +147,35 @@ def range_control(current: UiState) -> str:
         state_module.update(replace(current, range_key=chosen_range))
         st.rerun()
     return chosen_range
+
+
+def custom_range(
+    current: UiState, now: datetime,
+) -> tuple[datetime | None, datetime | None]:
+    """Wspólny wybór dat w warszawskiej strefie, zsynchronizowany z URL."""
+    from view_tracker_ai_1.ui import state as state_module
+
+    today = now.astimezone(LOCAL_TZ).date()
+
+    def parse(value: str | None, fallback: date) -> date:
+        try:
+            return min(date.fromisoformat(value), today) if value else fallback
+        except ValueError:
+            return fallback
+
+    left, right = st.columns(2)
+    start = left.date_input("Od", value=parse(current.date_from, today - timedelta(days=30)),
+                            max_value=today)
+    end = right.date_input("Do", value=parse(current.date_to, today), max_value=today)
+    if (start.isoformat(), end.isoformat()) != (current.date_from, current.date_to):
+        state_module.update(replace(current, date_from=start.isoformat(), date_to=end.isoformat()))
+        st.rerun()
+    if start > end:
+        st.error("Data „Od” jest późniejsza niż „Do” — popraw zakres.")
+        return None, None
+    return datetime.combine(start, time.min, tzinfo=LOCAL_TZ), datetime.combine(
+        end, time(23, 59, 59), tzinfo=LOCAL_TZ,
+    )
 
 
 def range_and_metric_controls(

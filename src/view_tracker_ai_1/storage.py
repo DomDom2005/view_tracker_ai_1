@@ -5,23 +5,42 @@ w `Europe/Warsaw` należy do `text.py` / UI (SPEC §6 NFR-3).
 
 Wersja 2.0 dodaje tabele `collect_runs`, `offer_events`, `annotations`, `alert_rules`
 i `app_state` oraz usuwa `ai_comments` (AI wycofane — SPEC-2.0 §10).
+Wersja 3 dodaje niezależną historię raportów AI w `ai_summaries`.
 """
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from view_tracker_ai_1.errors import StorageError
 from view_tracker_ai_1.models import AlertRule, Annotation, Offer, OfferEvent, Snapshot, Source
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MEMORY_DB = ":memory:"
 
-SCHEMA_SQL = """
+
+@dataclass(frozen=True, slots=True)
+class StoredAISummary:
+    """A stored AI report, with its content preserved as opaque JSON text."""
+
+    id: int
+    offer_id: str | None
+    range_key: str
+    model: str
+    prompt_version: str
+    data_fingerprint: str
+    content: str
+    created_at: datetime
+    prompt_tokens: int | None
+    completion_tokens: int | None
+
+
+_SCHEMA_V2_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS offers (
@@ -104,6 +123,26 @@ CREATE TABLE IF NOT EXISTS app_state (
 );
 """
 
+_SCHEMA_V3_SQL = """
+CREATE TABLE IF NOT EXISTS ai_summaries (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  offer_id          TEXT,
+  range_key         TEXT NOT NULL,
+  model             TEXT NOT NULL,
+  prompt_version    TEXT NOT NULL,
+  data_fingerprint  TEXT NOT NULL,
+  content           TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  prompt_tokens     INTEGER,
+  completion_tokens INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_ai_summaries_scope_time
+  ON ai_summaries (offer_id, range_key, created_at DESC, id DESC);
+"""
+
+SCHEMA_SQL = _SCHEMA_V2_SQL + _SCHEMA_V3_SQL
+_MIGRATE_V1_TO_V2_SQL = _SCHEMA_V2_SQL + "DROP TABLE IF EXISTS ai_comments;\n"
+
 _INSERT_SNAPSHOT_SQL = """
 INSERT INTO snapshots (offer_id, captured_at, visits_count, watchers_count, source)
 VALUES (?, ?, ?, ?, ?)
@@ -141,7 +180,11 @@ def init_db(conn: sqlite3.Connection) -> int:
         return SCHEMA_VERSION
 
     if version == 1:
-        return migrate_v1_to_v2(conn)
+        # Apply both steps atomically, retaining one backup of the original database.
+        return _migrate(conn, sql=_MIGRATE_V1_TO_V2_SQL + _SCHEMA_V3_SQL, version=3)
+
+    if version == 2:
+        return _migrate(conn, sql=_SCHEMA_V3_SQL, version=3)
 
     raise StorageError(
         f"Nieobsługiwana wersja schematu: {version} (oczekiwana {SCHEMA_VERSION}). "
@@ -154,18 +197,20 @@ def migrate_v1_to_v2(conn: sqlite3.Connection) -> int:
 
     Migracja jest jednokierunkowa: po niej baza nie otworzy się w aplikacji 1.0.
     """
-    backup = _backup_database(conn)
+    return _migrate(conn, sql=_MIGRATE_V1_TO_V2_SQL, version=2)
+
+
+def _migrate(conn: sqlite3.Connection, *, sql: str, version: int) -> int:
+    backup = None
     try:
-        conn.executescript(SCHEMA_SQL)
+        backup = _backup_database(conn)
         with conn:
-            conn.execute("DROP TABLE IF EXISTS ai_comments")
-            conn.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
+            conn.executescript("BEGIN;\n" + sql)
+            conn.execute("UPDATE schema_version SET version = ?", (version,))
     except sqlite3.Error as exc:
         where = "" if backup is None else f" Kopia sprzed migracji: {backup}."
-        raise StorageError(
-            f"Migracja bazy do wersji {SCHEMA_VERSION} nie powiodła się.{where}"
-        ) from exc
-    return SCHEMA_VERSION
+        raise StorageError(f"Migracja bazy do wersji {version} nie powiodła się.{where}") from exc
+    return version
 
 
 def _backup_database(conn: sqlite3.Connection) -> Path | None:
@@ -173,9 +218,12 @@ def _backup_database(conn: sqlite3.Connection) -> Path | None:
     path = _database_path(conn)
     if path is None or not path.exists():
         return None
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     target = path.with_name(f"{path.name}.bak-{stamp}")
-    shutil.copy2(path, target)
+    # The SQLite backup API also copies committed changes still in the WAL.
+    # Read through a separate connection so pending writes on conn cannot block the backup.
+    with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(target)) as backup:
+        source.backup(backup)
     return target
 
 
@@ -519,6 +567,76 @@ def log_action(
     return int(cursor.lastrowid or 0)
 
 
+# --- AI report history ------------------------------------------------------
+def add_ai_summary(
+    conn: sqlite3.Connection,
+    *,
+    offer_id: str | None,
+    range_key: str,
+    model: str,
+    prompt_version: str,
+    data_fingerprint: str,
+    content: str,
+    created_at: datetime,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+) -> StoredAISummary:
+    """Append a report with its already-validated JSON payload unchanged."""
+    created_at_iso = to_iso(created_at)
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO ai_summaries (
+                offer_id, range_key, model, prompt_version, data_fingerprint, content,
+                created_at, prompt_tokens, completion_tokens
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                offer_id,
+                range_key,
+                model,
+                prompt_version,
+                data_fingerprint,
+                content,
+                created_at_iso,
+                prompt_tokens,
+                completion_tokens,
+            ),
+        )
+    return StoredAISummary(
+        id=int(cursor.lastrowid or 0),
+        offer_id=offer_id,
+        range_key=range_key,
+        model=model,
+        prompt_version=prompt_version,
+        data_fingerprint=data_fingerprint,
+        content=content,
+        created_at=from_iso(created_at_iso),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
+
+
+def list_ai_summaries(
+    conn: sqlite3.Connection,
+    *,
+    offer_id: str | None,
+    range_key: str,
+    limit: int = 20,
+) -> list[StoredAISummary]:
+    """List newest reports in this database for one scope; None means the entire catalog."""
+    rows = conn.execute(
+        """
+        SELECT * FROM ai_summaries
+        WHERE offer_id IS ? AND range_key = ?
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+        """,
+        (offer_id, range_key, limit),
+    )
+    return [_row_to_ai_summary(row) for row in rows]
+
+
 # --- odczyt -----------------------------------------------------------------
 def get_series(
     conn: sqlite3.Connection,
@@ -599,6 +717,21 @@ def from_iso(value: str) -> datetime:
 
 
 # --- pomocnicze -------------------------------------------------------------
+def _row_to_ai_summary(row: sqlite3.Row) -> StoredAISummary:
+    return StoredAISummary(
+        id=int(row["id"]),
+        offer_id=row["offer_id"],
+        range_key=row["range_key"],
+        model=row["model"],
+        prompt_version=row["prompt_version"],
+        data_fingerprint=row["data_fingerprint"],
+        content=row["content"],
+        created_at=from_iso(row["created_at"]),
+        prompt_tokens=row["prompt_tokens"],
+        completion_tokens=row["completion_tokens"],
+    )
+
+
 def _row_to_offer(row: sqlite3.Row) -> Offer:
     return Offer(
         offer_id=str(row["offer_id"]),

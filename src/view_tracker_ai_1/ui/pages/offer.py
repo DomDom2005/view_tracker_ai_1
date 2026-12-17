@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time
 from typing import cast
 
 import streamlit as st
 
 from view_tracker_ai_1 import services
 from view_tracker_ai_1.errors import AppError, AuthError, EventError
+from view_tracker_ai_1.forecast import forecast_visits
 from view_tracker_ai_1.models import Metric
 from view_tracker_ai_1.text import (
     LOCAL_TZ,
@@ -24,7 +25,7 @@ from view_tracker_ai_1.text import (
     points_label,
     range_label,
 )
-from view_tracker_ai_1.ui import charts, components, state
+from view_tracker_ai_1.ui import ai_reports, charts, components, state
 
 __all__ = ["render"]
 
@@ -157,7 +158,7 @@ def render() -> None:
         start: datetime | None = None
         end: datetime | None = None
         if chosen_range == "custom":
-            start, end = _custom_range(current, now)
+            start, end = components.custom_range(current, now)
             if start is None:
                 return
 
@@ -179,7 +180,12 @@ def render() -> None:
             metric=chosen_metric,
             range_text=range_label(chosen_range),
             now=now,
+            show_forecast=end is None or end >= now,
         )
+        with st.expander("Analiza tej oferty (AI)"):
+            ai_reports.render_reports(
+                conn, config, current, now=now, offer_id=chosen_id, start=start, end=end,
+            )
         _whats_new_block(
             conn,
             chosen_id,
@@ -204,6 +210,7 @@ def _render_offer(
     metric: Metric | str,
     range_text: str,
     now: datetime,
+    show_forecast: bool,
 ) -> None:
     since = view.points[0].captured_at if view.points else None
     until = view.points[-1].captured_at if view.points else None
@@ -218,10 +225,23 @@ def _render_offer(
         charts.ChartMarker(at=item.occurred_at, label=item.label, kind="annotation")
         for item in annotations
     ]
+    forecast = (
+        forecast_visits(view.series.points, now=now)
+        if show_forecast and view.offer.status == "ACTIVE" and view.points
+        and metric in ("visits", "both") else None
+    )
+    if forecast is not None and not st.toggle("Pokaż prognozę na 7 dni", value=True):
+        forecast = None
     figure = charts.build_figure(
-        view, metric=metric, range_text=range_text, markers=markers
+        view, metric=metric, range_text=range_text, markers=markers, forecast=forecast,
     )
     st.plotly_chart(figure, width="stretch", key=f"chart-{metric}")
+    if forecast is not None:
+        st.caption(
+            f"Prognoza poziomu licznika: {format_number(forecast.estimate)} "
+            f"(przedział orientacyjny {format_number(forecast.lower)}–"
+            f"{format_number(forecast.upper)}). To nie jest liczba nowych wyświetleń."
+        )
 
     summary = view.summary
     _summary_card(view, metric=metric)
@@ -273,42 +293,6 @@ def _summary_card(view: services.OfferView, *, metric: Metric | str) -> None:
 
     if summary.start and summary.end:
         st.caption(f"Dane od {format_datetime(summary.start)} do {format_datetime(summary.end)}.")
-
-
-def _custom_range(
-    current: state.UiState, now: datetime
-) -> tuple[datetime | None, datetime | None]:
-    today = now.astimezone(LOCAL_TZ).date()
-    default_from = today - timedelta(days=30)
-    parsed_from = _safe_date(current.date_from, default_from)
-    parsed_to = _safe_date(current.date_to, today)
-
-    left, right = st.columns(2)
-    start_date = left.date_input("Od", value=parsed_from, max_value=today)
-    end_date = right.date_input("Do", value=parsed_to, max_value=today)
-
-    if (start_date.isoformat(), end_date.isoformat()) != (current.date_from, current.date_to):
-        state.update(
-            replace(current, date_from=start_date.isoformat(), date_to=end_date.isoformat())
-        )
-        st.rerun()
-
-    if start_date > end_date:
-        st.error("Data „Od” jest późniejsza niż „Do” — popraw zakres.")
-        return None, None
-
-    start = datetime.combine(start_date, time.min, tzinfo=LOCAL_TZ)
-    end = datetime.combine(end_date, time(23, 59, 59), tzinfo=LOCAL_TZ)
-    return start, end
-
-
-def _safe_date(value: str | None, fallback: date) -> date:
-    if not value:
-        return fallback
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        return fallback
 
 
 # --- S5: co nowego, zdarzenia, adnotacje, alerty ----------------------------

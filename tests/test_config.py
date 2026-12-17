@@ -341,3 +341,13 @@ def test_redact_masks_sk_keys() -> None:
     cleaned = redact(f"Authorization: Bearer {key}")
     assert key not in cleaned
     assert "***" in cleaned
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("0.12", 0.12), ("0", 0.0), ("NaN", None), ("-1", None), ("inf", None), ("nie", None)],
+)
+def test_optional_deepseek_prices_ignore_invalid_rates(raw: str, expected: float | None) -> None:
+    config = build(DEEPSEEK_INPUT_USD_PER_MILLION=raw, DEEPSEEK_OUTPUT_USD_PER_MILLION="1.5")
+    assert config.deepseek_input_usd_per_million == expected
+    assert config.deepseek_output_usd_per_million == 1.5

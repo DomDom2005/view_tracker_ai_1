@@ -40,7 +40,12 @@ błąd bazy → banner, reszta strony nie wywraca się.
 - Wybór zakresu (presety + własny z datami) i metryki (wyświetlenia / obserwujący / **oba —
   dwie osie Y** na jednym wykresie).
 - Wykres Plotly: poziom + dzienne przyrosty, markery anomalii, pionowe znaczniki zdarzeń
-  i adnotacji, podtytuł z pokryciem i liczbą punktów.
+  i adnotacji, podtytuł z pokryciem i liczbą punktów. Dla aktywnej oferty z aktualnymi danymi
+  przełącznik pokazuje prognozę poziomu wyświetleń na osi głównej: linia przerywana i orientacyjny
+  przedział za 7 dni. Nie wymaga DeepSeek; nie pokazuje się na wykresie obserwujących ani w historii
+  zakończonej przed bieżącą datą.
+- Panel **Analiza tej oferty (AI)** → **Wyjaśnij tę ofertę (AI)**. Używa wybranej oferty i zakresu,
+  ma własną historię i nie wysyła pozostałych ofert.
 - Karta podsumowania (start/end, min, max, średnia, przyrost, trend, nachylenie, pokrycie,
   punkty), informacja o źródle danych, plakietka „DANE SYNTETYCZNE” przy danych demo.
 - „Co nowego od ostatniej wizyty”.
@@ -63,13 +68,17 @@ błąd bazy → banner, reszta strony nie wywraca się.
 
 ### Podsumowanie AI (`/ai`)
 
-- Zakres (wspólny przełącznik; analizowane są obie metryki: wyświetlenia i obserwujący).
-- Przycisk „Wygeneruj podsumowanie AI” — wysyła zagregowane statystyki ofert do DeepSeek.
-- Wynik w Markdown: dobrze radzące sobie oferty, słabo radzące sobie oferty, oferty do
-  rozważenia usunięcia, prognoza wyświetleń na 7 dni; pod spodem rozwijana tabela danych wejściowych.
-- Brak `DEEPSEEK_API_KEY` → ostrzeżenie i wyłączony przycisk; błąd API → `st.error` bez wywrotki.
-- Wynik jest w `session_state` i unieważnia się po zmianie bazy, zakresu albo danych
-  (`data_version`); demo ma plakietkę danych syntetycznych.
+- Preset lub zakres własny z datami; analizowane są obie metryki (wyświetlenia i obserwujący).
+- „Wygeneruj podsumowanie AI” wysyła do DeepSeek maks. 12 ofert z pomiarami, z typami i datami
+  ostatnich zdarzeń oraz etykietami adnotacji (bez treści notatek). Przy próbce UI pokazuje jej rozmiar.
+- Walidowany raport JSON jest prezentowany jako tabela z kategorią, pewnością, uzasadnieniem,
+  prognozą poziomu licznika i linkiem do konkretnej oferty. Filtr po ocenie, w tym
+  „Do rozważenia usunięcia”; rekomendacja nigdy nie zapisuje zmian w Allegro.
+- Selektor ostatnich 20 raportów SQLite z tego zakresu. „Wygeneruj ponownie” dodaje wpis bez
+  nadpisywania poprzedniego, a panel porównania pokazuje zmiany ocen i przyrostów we wspólnej próbce.
+- Liczba tokenów i szacunek kosztu przy ustawionych stawkach. Demo ma plakietkę danych syntetycznych.
+- Bez klucza przycisk jest wyłączony, ale historię można czytać. Błędne odpowiedzi API nie są
+  zapisywane i nie usuwają wcześniejszych raportów.
 
 ### Dane (`/dane`)
 

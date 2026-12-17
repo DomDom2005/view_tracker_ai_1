@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -73,6 +75,7 @@ def test_init_db_creates_expected_tables(conn: sqlite3.Connection) -> None:
         "annotations",
         "alert_rules",
         "app_state",
+        "ai_summaries",
     } <= names
     assert "ai_comments" not in names  # AI wycofane w 2.0 (SPEC-2.0 §10)
 
@@ -123,27 +126,90 @@ def _build_v1_database(path) -> None:  # noqa: ANN001 - pomocnik testowy
     connection.close()
 
 
-def test_migration_from_v1_keeps_data_and_drops_ai_table(tmp_path) -> None:
+def test_migration_from_v1_keeps_data_and_drops_ai_table(tmp_path: Path) -> None:
     path = tmp_path / "stara.db"
     _build_v1_database(path)
 
-    connection = storage.connect(path)
-    assert storage.schema_version(connection) == 1
-    assert storage.init_db(connection) == storage.SCHEMA_VERSION
-    assert storage.schema_version(connection) == storage.SCHEMA_VERSION
-    assert storage.count_snapshots(connection) == 1
-    assert [offer.name for offer in storage.list_offers(connection)] == ["Suszarka"]
+    with closing(storage.connect(path)) as connection:
+        assert storage.schema_version(connection) == 1
+        assert storage.init_db(connection) == 3
+        assert storage.schema_version(connection) == 3
+        assert storage.count_snapshots(connection) == 1
+        assert [offer.name for offer in storage.list_offers(connection)] == ["Suszarka"]
+        assert storage.list_ai_summaries(connection, offer_id="1", range_key="7d") == []
 
-    names = {
-        row["name"]
-        for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    assert "ai_comments" not in names
-    assert "collect_runs" in names
-    connection.close()
+        names = {
+            row["name"]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        assert "ai_comments" not in names
+        assert {"collect_runs", "ai_summaries"} <= names
 
-    backups = list(tmp_path.glob("stara.db.bak-*"))
-    assert len(backups) == 1
+    (backup_path,) = tmp_path.glob("stara.db.bak-*")
+    with closing(storage.connect(backup_path)) as backup:
+        assert storage.schema_version(backup) == 1
+        assert backup.execute("SELECT text FROM ai_comments").fetchone()[0] == "komentarz"
+
+
+def test_direct_v2_upgrade_preserves_existing_tables_and_wal_data(tmp_path: Path) -> None:
+    path = tmp_path / "stara.db"
+    _build_v1_database(path)
+
+    with closing(storage.connect(path)) as writer:
+        assert storage.migrate_v1_to_v2(writer) == 2
+        assert storage.schema_version(writer) == 2
+        names = {row[0] for row in writer.execute("SELECT name FROM sqlite_master")}
+        assert not {"ai_comments", "ai_summaries"} & names
+        assert {"app_state", "collect_runs"} <= names
+        (v1_backup,) = tmp_path.glob("stara.db.bak-*")
+
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        storage.set_state(writer, "collect_interval", "3600")
+        annotation_id = storage.add_annotation(
+            writer, offer_id="1", occurred_at=T0, label="zmiana ceny", created_at=T0
+        )
+        with writer:
+            writer.execute("CREATE TABLE custom_data (value TEXT)")
+            writer.execute("INSERT INTO custom_data VALUES ('preserve me')")
+
+        with closing(storage.connect(path)) as connection:
+            assert storage.init_db(connection) == 3
+            assert storage.schema_version(connection) == 3
+            assert storage.count_snapshots(connection) == 1
+            assert storage.get_state(connection, "collect_interval") == "3600"
+            assert [item.id for item in storage.list_annotations(connection)] == [annotation_id]
+            assert connection.execute("SELECT value FROM custom_data").fetchone()[0] == (
+                "preserve me"
+            )
+            assert storage.list_ai_summaries(connection, offer_id=None, range_key="7d") == []
+
+        (v2_backup,) = set(tmp_path.glob("stara.db.bak-*")) - {v1_backup}
+        with closing(storage.connect(v2_backup)) as backup:
+            assert storage.schema_version(backup) == 2
+            assert storage.get_state(backup, "collect_interval") == "3600"
+            assert [item.id for item in storage.list_annotations(backup)] == [annotation_id]
+
+
+def test_failed_v3_upgrade_preserves_v1_schema_and_data(tmp_path: Path) -> None:
+    path = tmp_path / "stara.db"
+    _build_v1_database(path)
+
+    with closing(storage.connect(path)) as connection:
+        # An incompatible pre-existing table must not be dropped or replaced.
+        with connection:
+            connection.execute("CREATE TABLE ai_summaries (existing_value TEXT)")
+            connection.execute("INSERT INTO ai_summaries VALUES ('preserve me')")
+
+        with pytest.raises(StorageError, match="Migracja bazy do wersji 3"):
+            storage.init_db(connection)
+
+        assert storage.schema_version(connection) == 1
+        assert connection.execute("SELECT text FROM ai_comments").fetchone()[0] == "komentarz"
+        assert connection.execute("SELECT existing_value FROM ai_summaries").fetchone()[0] == (
+            "preserve me"
+        )
+        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+        assert "collect_runs" not in names
 
 
 def test_migration_is_idempotent(tmp_path) -> None:

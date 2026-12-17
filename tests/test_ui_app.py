@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,8 @@ from streamlit.testing.v1 import AppTest
 
 from view_tracker_ai_1 import config as config_module
 from view_tracker_ai_1 import storage
-from view_tracker_ai_1.errors import AuthError
+from view_tracker_ai_1.deepseek import Completion, DeepSeekClient
+from view_tracker_ai_1.errors import AIError, AuthError
 from view_tracker_ai_1.models import Offer, Snapshot
 from view_tracker_ai_1.ui import state
 
@@ -29,6 +31,8 @@ ENVIRONMENT = (
     "DEEPSEEK_API_KEY",
     "DEEPSEEK_MODEL",
     "DEEPSEEK_BASE_URL",
+    "DEEPSEEK_INPUT_USD_PER_MILLION",
+    "DEEPSEEK_OUTPUT_USD_PER_MILLION",
 )
 
 
@@ -38,6 +42,7 @@ def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     for name in ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config_module, "load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.setattr(config_module, "_streamlit_secrets", dict)
 
     db_path = tmp_path / "ui.db"
     monkeypatch.setattr(state, "resolve_db_path", lambda name: db_path)
@@ -483,34 +488,87 @@ def test_ai_page_warns_without_deepseek_key(isolated_environment: Path) -> None:
     assert button.disabled is True
 
 
-def test_ai_page_renders_summary_from_model(
-    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch
+AI_PAGE = "from view_tracker_ai_1.ui.pages import ai\nai.render()"
+OFFER_PAGE = "from view_tracker_ai_1.ui.pages import offer\noffer.render()"
+
+
+def mock_model(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    calls: list[list[str]] = []
+
+    def complete(self, messages):
+        ids = [row["offer_id"] for row in json.loads(messages[1]["content"].splitlines()[-1])]
+        calls.append(ids)
+        return Completion(json.dumps({
+            "overview": f"Testowy raport {len(calls)}",
+            "offers": [{"offer_id": offer_id, "category": "strong", "confidence": "high",
+                        "reason": "Uzasadnienie", "forecast_note": "Ocena prognozy"}
+                       for offer_id in ids],
+        }), prompt_tokens=300, completion_tokens=100)
+
+    monkeypatch.setattr(DeepSeekClient, "complete", complete)
+    return calls
+
+
+def test_catalog_report_persists_and_can_be_regenerated_and_compared(
+    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seed(isolated_environment)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
-    from view_tracker_ai_1 import ai_summary
+    calls = mock_model(monkeypatch)
+    at = run_page(AI_PAGE)
+    next(b for b in at.button if b.label == "Wygeneruj podsumowanie AI").click().run()
+    assert not at.exception and calls == [["1", "2"]]
+    assert any(text.value == "Testowy raport 1" for text in at.text)
+    assert any("Tokeny:" in caption.value for caption in at.caption)
+    table = next(frame.value for frame in at.dataframe if "Ocena" in frame.value.columns)
+    assert "oferta?db=sandbox&detail=2&range=30d&metric=visits" in table["Otwórz"].to_list()
 
-    calls: list[str] = []
-    fake_summary = "## Dobrze radzące sobie oferty\n- Suszarka"
+    next(b for b in at.button if b.label == "Wygeneruj ponownie").click().run()
+    assert not at.exception and len(calls) == 2
+    assert any("Zmiany względem poprzedniego" in item.label for item in at.expander)
 
-    def fake_summarize(conn, config, *, range_key="30d", now, client=None):  # noqa: ANN001
-        calls.append(range_key)
-        return ai_summary.AnalysisResult(
-            summary=fake_summary,
-            model="deepseek-chat",
-            digests=(),
-            created_at=NOW,
-        )
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    at = run_page(AI_PAGE)  # nowa sesja, bez klucza
+    history = next(s for s in at.selectbox if s.label.startswith("Historia raportów"))
+    assert len(history.options) == 2
+    history.select_index(1).run()
+    assert not at.exception and len(calls) == 2
+    assert any(text.value == "Testowy raport 1" for text in at.text)
+    assert next(b for b in at.button if b.label == "Wygeneruj ponownie").disabled
 
-    monkeypatch.setattr(ai_summary, "summarize_offers", fake_summarize)
 
-    at = run_page(
-        "from view_tracker_ai_1.ui.pages import ai\n"
-        "ai.render()\n"
-    )
-    button = [button for button in at.button if "Wygeneruj" in button.label][0]
-    button.click().run()
+def test_single_offer_explanation_and_local_forecast_on_chart(
+    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed(isolated_environment)
+    conn = storage.connect(isolated_environment)
+    storage.save_collection(conn, offers=[], snapshots=[
+        Snapshot("1", NOW - timedelta(days=i), 54 - i, 3) for i in range(1, 8)
+    ])
+    conn.close()
+    calls = mock_model(monkeypatch)
+    at = run_page(OFFER_PAGE, detail_offer="1")
+    next(b for b in at.button if b.label == "Wyjaśnij tę ofertę (AI)").click().run()
+    assert not at.exception and calls == [["1"]]
+    figure = json.loads(at.get("plotly_chart")[0].proto.spec)
+    assert any(trace.get("line", {}).get("dash") == "dash"
+               and trace["name"] == "Prognoza poziomu za 7 dni" for trace in figure["data"])
+    assert any(metric.label == "Szacowany poziom licznika za 7 dni" for metric in at.metric)
 
+
+def test_failed_regeneration_keeps_old_report(
+    isolated_environment: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed(isolated_environment)
+    mock_model(monkeypatch)
+    at = run_page(AI_PAGE)
+    next(b for b in at.button if b.label == "Wygeneruj podsumowanie AI").click().run()
+
+    def fail(*args):
+        raise AIError("Testowy błąd API")
+
+    monkeypatch.setattr(DeepSeekClient, "complete", fail)
+    next(b for b in at.button if b.label == "Wygeneruj ponownie").click().run()
     assert not at.exception
-    assert calls == ["30d"]
-    assert any("Dobrze radzące sobie oferty" in markdown.value for markdown in at.markdown)
+    assert any("Testowy błąd API" in error.value for error in at.error)
+    assert any(text.value == "Testowy raport 1" for text in at.text)

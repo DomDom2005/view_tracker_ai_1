@@ -152,9 +152,11 @@ class Config:
     db_path: Path | None = None
     allow_prod_writes: bool = False
     log_level: str = DEFAULT_LOG_LEVEL
-    deepseek_api_key: str | None = None
+    deepseek_api_key: str | None = field(default=None, repr=False)
     deepseek_model: str = DEFAULT_DEEPSEEK_MODEL
     deepseek_base_url: str = DEFAULT_DEEPSEEK_BASE_URL
+    deepseek_input_usd_per_million: float | None = None
+    deepseek_output_usd_per_million: float | None = None
 
     # --- pochodne -----------------------------------------------------------
     @property
@@ -255,7 +257,22 @@ class Config:
             deepseek_model=_clean(source.get("DEEPSEEK_MODEL")) or DEFAULT_DEEPSEEK_MODEL,
             deepseek_base_url=_clean(source.get("DEEPSEEK_BASE_URL"))
             or DEFAULT_DEEPSEEK_BASE_URL,
+            deepseek_input_usd_per_million=_optional_price(
+                source.get("DEEPSEEK_INPUT_USD_PER_MILLION")
+            ),
+            deepseek_output_usd_per_million=_optional_price(
+                source.get("DEEPSEEK_OUTPUT_USD_PER_MILLION")
+            ),
         )
+
+
+def _optional_price(raw: str | None) -> float | None:
+    # Błędna stawka wyłącza estymację kosztu, nie blokuje aplikacji.
+    try:
+        value = float(raw or "")
+    except ValueError:
+        return None
+    return value if 0 <= value <= 1_000_000 else None
 
 
 # --- redakcja logów ---------------------------------------------------------

@@ -481,32 +481,35 @@ Zakres funkcji z §19 i schemat bazy (v2) się nie zmieniają — migracja nie j
 
 ## 22. Podsumowanie AI ofert (DeepSeek, po 2.2.0)
 
-Strona **Podsumowanie AI** (`/ai`) wysyła zagregowane statystyki ofert do API DeepSeek
-(`POST {DEEPSEEK_BASE_URL}/chat/completions`, domyślnie `https://api.deepseek.com`,
-model `deepseek-chat`) i zwraca podsumowanie w Markdown z czterema sekcjami:
+Strona **Podsumowanie AI** (`/ai`) oraz panel **Analiza tej oferty (AI)** w widoku `/oferta`
+korzystają z `POST {DEEPSEEK_BASE_URL}/chat/completions` (domyślnie `https://api.deepseek.com`,
+model `deepseek-chat`, tryb `json_object`). Żądanie jest inicjowane kliknięciem, nie automatycznie.
 
-1. **Dobrze radzące sobie oferty** — ranking na tle pozostałych (poziom, przyrost, trend,
-   porównanie z poprzednim okresem, pokrycie).
-2. **Słabo radzące sobie oferty** — analogicznie.
-3. **Oferty do rozważenia usunięcia** — rekomendacja (status inny niż ACTIVE, słaby trend,
-   niski przyrost); to nie jest automatyczne usunięcie oferty.
-4. **Prognoza wyświetleń na najbliższe 7 dni** — szacunek na podstawie `slope_per_day`
-   i przyrostów, z zaznaczoną niepewnością (krótka historia, małe pokrycie, spadki,
-   dane syntetyczne).
+1. Klient wysyła obie zagregowane metryki, status, nazwę i ID, do 3 typów zdarzeń z czasem i do
+   3 etykiet adnotacji z wybranego okna. Bez treści notatek, surowych zdarzeń i snapshotów,
+   danych kupujących ani tokenów Allegro. Status i etykiety są danymi, nie instrukcjami.
+2. Katalog: maks. 12 ofert z danymi, najlepiej i najsłabiej wypadające według dodatnich przyrostów
+   (gdy jest wystarczająco dużo porównywalnych ofert). Pojedyncza oferta: tylko wybrana. Limity:
+   32 000 bajtów tekstu wejściowego i maks. 3000 tokenów odpowiedzi.
+3. Odpowiedź: dokładnie jeden walidowany wpis na ofertę, z ograniczoną długością tekstu,
+   oceną, pewnością, uzasadnieniem i komentarzem do prognozy. Oceny: dobrze, słabo, do rozważenia
+   usunięcia, neutralna, niewystarczające dane. Słaby wynik nie uprawnia do automatycznego
+   usunięcia; przy mniej niż dwóch pomiarach ocena jest niewystarczająca, nie zerowa.
+4. Prognoza poziomu licznika wyświetleń na 7 dni powstaje w Pythonie, niezależnie od AI:
+   Theil–Sen dla ostatniego odczytu na dobę warszawską, maksymalnie 28 dni. Wymaga min. 5 dni
+   z odczytem, co najmniej połowy dni w obserwowanym przedziale i ostatniego odczytu ≤48 h.
+   Przedział z reszt dopasowania jest orientacyjny; licznik może spadać i to nie są prognozowane
+   nowe odsłony. W widoku Oferty prognozę rysuje przerywana linia przy aktualnym zakresie
+   aktywnej oferty. DeepSeek interpretuje gotową prognozę, nie oblicza jej.
+5. Schemat SQLite v3: `ai_summaries` izoluje raporty przez fizyczny plik bazy, zakres (w tym daty
+   dla zakresu własnego) oraz ID oferty lub brak ID dla katalogu. Zapis dotyczy walidowanego
+   wyniku, wersji promptu, modelu, czasu, skrótu danych i tokenów; nie obejmuje surowego promptu.
+   UI pokazuje ostatnie 20 zapisów z zakresu i porównanie wspólnych ofert z poprzednim wpisem.
+6. Klucz `DEEPSEEK_API_KEY` ustawiany w lokalnej konfiguracji albo w *Settings → Secrets* na Cloud.
+   Bez klucza można czytać historię i używać wykresu prognozy. Przy 429 i 5xx są maks. dwie
+   dodatkowe próby z backoffem i respektowaniem `Retry-After` w granicach budżetu; dłuższa
+   sugestia serwera kończy próbę. Brak ponowień błędów uwierzytelniania i niepewnych żądań
+   po błędzie sieci. Koszt szacowany tylko z `usage` i obu opcjonalnych stawek USD / mln tokenów.
 
-- **Dane wejściowe:** wyłącznie zagregowane liczby z bazy (poziomy, przyrosty, zmiana %,
-  nachylenie trendu, etykieta trendu, pokrycie, liczba punktów/spadków, status oferty,
-  source) + ID i nazwa oferty. Czasy UTC. Nigdy: tokeny Allegro, sekrety, surowe snapshoty
-  poza agregatami, dane kupujących.
-- **Konfiguracja:** `DEEPSEEK_API_KEY` (wymagany do wywołania; `.env` lokalnie albo
-  *Settings → Secrets* na Cloud — nazwy 1:1 z sekretami Streamlita), `DEEPSEEK_MODEL`
-  (dom. `deepseek-chat`), `DEEPSEEK_BASE_URL` (dom. `https://api.deepseek.com`).
-  Bez klucza strona działa, pokazuje ostrzeżenie i wyłączony przycisk.
-- **Błędy:** `AIError` — 401/402/429, błąd sieci, niepoprawna/pusta odpowiedź; komunikat
-  w `st.error`, bez wywrotki strony. Klucz `sk-…` jest maskowany przez `redact()`.
-- **Wynik:** trzymany w `session_state` pod kluczem `(baza, zakres, data_version)`;
-  zmiana bazy/zakresu/danych unieważnia podsumowanie. Tabela danych wejściowych jest
-  dostępna w rozwijanym panelu.
-- **Testy offline:** `tests/test_deepseek.py` (mock `responses`), `tests/test_ai_summary.py`
-  (dane/agregaty/prompt/klient wstrzyknięty), wpis w `tests/test_ui_app.py` (brak klucza,
-  render wyniku).
+Testy offline obejmują prognozę, walidację, limity, retry, migracje do v3, odczyt raportów
+po restarcie sesji i analizę pojedynczej oferty (`AppTest`).

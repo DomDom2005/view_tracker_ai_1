@@ -26,9 +26,8 @@ a potem liczy z nich przyrosty, trend, pokrycie i anomalie (spadki licznika).
 
 Efekt dla użytkownika: wybierasz ofertę i zakres, a aplikacja pokazuje wykres, liczby, ranking
 ofert, porównanie okresów, zdarzenia oferty i adnotacje — bez terminala i bez plików pośrednich.
-Dodatkowo strona **Podsumowanie AI** wysyła zagregowane statystyki ofert do API DeepSeek i zwraca
-rekomendacje: które oferty radzą sobie dobrze, które słabo, które warto rozważyć do usunięcia
-oraz prognozę wyświetleń na najbliższe 7 dni.
+W **Podsumowaniu AI** DeepSeek pomaga ocenić wyniki ofert i wskazać te, które warto ręcznie
+zweryfikować. Prognozę poziomu licznika wyświetleń na 7 dni liczy aplikacja, nie model AI.
 
 ## 2. Interfejs
 
@@ -38,22 +37,35 @@ Aplikacja ma sześć widoków (szczegóły w [`docs/ui-flows.md`](docs/ui-flows.
   obserwujący, spadki), banner alertów i ranking ofert z linkami.
 - **Oferta** — lista ofert z wyszukiwaniem/filtrem/sortowaniem i jednym wyborem oferty
   (wielokrotny wybór jest tylko na Porównaniu), wykres Plotly (poziom + dzienne przyrosty,
-  anomalie, znaczniki zdarzeń), karta podsumowania, „co nowego”, adnotacje i alerty.
+  anomalie, znaczniki zdarzeń, przerywana prognoza limitowana jakością danych), panel **Analiza tej oferty (AI)**, karta podsumowania, „co nowego”, adnotacje i alerty.
 - **Porównanie** — indeks 100 dla 2–5 ofert, tabela i porównanie okresów.
-- **Podsumowanie AI** — przycisk „Wygeneruj podsumowanie AI”: DeepSeek ocenia oferty (dobrze/słabo,
-  do rozważenia usunięcia) i prognozuje wyświetlenia na 7 dni; wymaga `DEEPSEEK_API_KEY`.
+- **Podsumowanie AI** — tabela ocen ofert z filtrem i linkami, prognozami, historią raportów
+  i porównaniem z poprzednią analizą. Generowanie wymaga `DEEPSEEK_API_KEY`.
 - **Dane** — logowanie device flow, „Odśwież teraz”, przebiegi i tryb ciągły.
 - **Ustawienia** — ścieżki, wersje, generowanie danych demo.
 
-**Podsumowanie AI (DeepSeek).** Strona jest w menu pod 🧠. Model dostaje wyłącznie zagregowane
-liczby (poziomy, przyrosty, trendy, pokrycie, status, ID i nazwę oferty) — bez tokenów Allegro
-i bez surowych snapshotów. Klucz API: `DEEPSEEK_API_KEY` w `.env` (lokalnie) albo w
-*Settings → Secrets* na Streamlit Community Cloud (wzór w `.streamlit/secrets.example.toml`);
-opcjonalnie `DEEPSEEK_MODEL` (domyślnie `deepseek-chat`) i `DEEPSEEK_BASE_URL`. Bez klucza strona
-działa, ale przycisk jest wyłączony i pokazuje podpowiedź. Wynik jest trzymany w sesji do zmiany
-bazy, zakresu albo danych (po nowym zebraniu trzeba wygenerować ponownie). To **AI asystent**
-nie zmienia ofert — „do rozważenia usunięcia” to tylko rekomendacja. Prognoza to szacunek na
-podstawie trendu, a przy danych syntetycznych (demo) jest wyraźnie oznaczona.
+**Podsumowanie AI (DeepSeek).** Wybierz zakres i kliknij **Wygeneruj podsumowanie AI**, albo
+użyj **Wyjaśnij tę ofertę (AI)** w widoku konkretnej oferty. Przy większym katalogu do jednego
+raportu trafia maks. 12 ofert z pomiarami, z obu krańców rankingu przyrostu wyświetleń, gdy
+jest dostatecznie dużo porównywalnych ofert. Pozostałe oferty sprawdzisz osobno. DeepSeek zwraca
+ustrukturyzowany JSON; aplikacja sprawdza poprawność pól i ID przed zapisem. „Do rozważenia
+usunięcia” to rekomendacja do ręcznej weryfikacji, nie akcja w Allegro.
+
+Raporty zapisują się w SQLite osobno dla bazy, zakresu i oferty (lub raportu katalogowego).
+Możesz otworzyć ostatnie 20 zapisów z danego zakresu, porównać wspólne oferty z wcześniejszym
+raportem i wygenerować nowy. Do odczytu historii i lokalnej prognozy nie trzeba klucza API.
+Po restarcie historii nie będzie tylko wtedy, gdy środowisko utraci sam plik SQLite (np. przy
+wymianie efemerycznego dysku Streamlit Community Cloud).
+
+Prognoza szacuje **poziom licznika za 7 dni**, a nie liczbę nowych wyświetleń. Może wskazywać
+spadek. Aplikacja używa maks. 28 dni danych; wymaga min. 5 dni z pomiarami, wypełnienia co
+najmniej połowy okresu obserwacji i odczytu nie starszego niż 48 h. Przedział z błędów
+historycznego dopasowania jest orientacyjny. Danych demo nie interpretuj jako wyników rynku.
+
+Klucz ustaw jako `DEEPSEEK_API_KEY` w lokalnej konfiguracji lub w *Settings → Secrets* na
+Streamlit Community Cloud. Raport pokazuje tokeny zwrócone przez API i orientacyjny koszt,
+jeśli podasz obie stawki na milion tokenów dla używanego modelu (bez rabatów za cache i bez
+ponowień). Gdy nie ma stawek lub danych o użyciu, aplikacja nie zgaduje ceny.
 
 Zrzuty ekranu są celowo pominięte — dokumentacja opisuje interfejs tekstowo.
 
@@ -96,6 +108,7 @@ Skopiuj `.env.example` do `.env` (poza repo — plik jest w `.gitignore`) i uzup
 | `DEEPSEEK_API_KEY` | klucz API DeepSeek do podsumowania AI | nie (strona AI działa bez, przycisk wyłączony) |
 | `DEEPSEEK_MODEL` | model DeepSeek | nie (dom. `deepseek-chat`) |
 | `DEEPSEEK_BASE_URL` | bazowy URL API DeepSeek | nie (dom. `https://api.deepseek.com`) |
+| `DEEPSEEK_INPUT_USD_PER_MILLION` / `DEEPSEEK_OUTPUT_USD_PER_MILLION` | stawki w USD za milion tokenów wejścia i wyjścia (z kropką dziesiętną) | nie |
 
 Bez `.env` aplikacja **uruchomi się** (tryb demo i podgląd bazy), ale logowanie do API
 i zbieranie danych nie będą działać.
@@ -200,8 +213,8 @@ pytest -q --cov=src/view_tracker_ai_1 --cov-report=term-missing
 
 Testy działają **offline** — sieć jest zablokowana w `tests/conftest.py` (poza loopbackiem
 potrzebnym runtime'owi Streamlita), a HTTP mockuje `responses`. Sprawdzane są m.in.: analityka
-(przedziały, anomalie, trend, pokrycie), migracja schematu v1→v2, parser zdarzeń i deduplikacja,
-alerty, pętla kolektora (start/stop, błędy, brak wyścigów) oraz strony przez `AppTest`.
+(przedziały, anomalie, trend, pokrycie, prognoza), migracje do v3, historia AI, walidacja JSON,
+ponowienia DeepSeek, parser zdarzeń, alerty, pętla kolektora oraz strony przez `AppTest`.
 
 Wycofane w 2.0: moduł AI (`ai_comment.py`), CLI (`cli.py`), wykresy PNG i raport HTML
 (`charts.py`, `report.py`), zależności `anthropic`/`matplotlib`/`jinja2` oraz tabela `ai_comments`.
@@ -212,9 +225,10 @@ Wycofane w 2.0: moduł AI (`ai_comment.py`), CLI (`cli.py`), wykresy PNG i rapor
   Na Streamlit Community Cloud odpowiednikiem jest panel *Settings → Secrets* (format TOML,
   wzór: `.streamlit/secrets.example.toml`, plik `.streamlit/secrets.toml` ignorowany przez git); environment i `.env` mają
   pierwszeństwo, sekrety z `st.secrets` uzupełniają braki — dotyczy to także `DEEPSEEK_API_KEY`.
-- Klucz DeepSeek jest wysyłany wyłącznie do `DEEPSEEK_BASE_URL` (domyślnie api.deepseek.com);
-  aplikacja nie loguje go, a `redact()` maskuje wzorzec `sk-…`. Do modelu trafiają tylko
-  zagregowane liczby ofert (plus ich nazwy i ID) — nigdy tokeny Allegro ani dane kupujących.
+- Klucz DeepSeek trafia do `DEEPSEEK_BASE_URL` (domyślnie `https://api.deepseek.com`); przekierowania
+  są wyłączone. Tylko na żądanie wysyłane są agregaty, nazwy i ID ofert, typy i daty zdarzeń
+  oraz krótkie etykiety adnotacji. Nie są przekazywane notatki adnotacji, surowe odpowiedzi Allegro,
+  dane kupujących ani tokeny Allegro. Nie wpisuj danych wrażliwych w etykietach przeznaczonych do AI.
 - Tokeny: `~/.config/view_tracker_ai_1/tokens.json`, katalog `700`, plik `600`, zapis atomowy.
 - Aplikacja nie pokazuje tokenów, nie zapisuje ich w URL ani w stanie sesji; logi przechodzą
   przez filtr maskujący `Authorization`, JWT, `client_secret` i klucze API.
